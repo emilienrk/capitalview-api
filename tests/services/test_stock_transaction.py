@@ -223,12 +223,12 @@ def test_get_account_transactions(session: Session, master_key: str):
 def test_auto_fund_uses_eur_balance_as_of_buy_date(session: Session, master_key: str):
     acc = "acc_as_of"
 
-    # Future deposit must not be considered when creating an earlier BUY.
+    # A deposit booked past the window after the BUY does not fund it.
     create_eur_deposit(
         session,
         account_uuid=acc,
         amount=Decimal("200"),
-        executed_at=datetime(2023, 1, 10, 12, 0, 0),
+        executed_at=datetime(2023, 1, 20, 12, 0, 0),
         master_key=master_key,
     )
 

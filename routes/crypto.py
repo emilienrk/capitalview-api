@@ -58,6 +58,7 @@ from services.crypto_account import (
 )
 from services.settings import get_or_create_settings
 from services.encryption import decrypt_data, hash_index
+from services.transaction_origin import ORIGIN_MANUAL
 from services.account_history import rebuild_after_opening_change, trigger_post_transaction_updates
 from services.market import search_assets, get_assets_bulk_info, get_crypto_price
 from services.crypto_transaction import (
@@ -247,7 +248,7 @@ def create_transaction(
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
-    resp = create_crypto_transaction(session, data, master_key)
+    resp = create_crypto_transaction(session, data, master_key, origin=ORIGIN_MANUAL)
 
     executed_date = data.executed_at.date() if hasattr(data.executed_at, "date") else data.executed_at
     trigger_post_transaction_updates(
@@ -305,7 +306,7 @@ def create_composite_transaction(
                 f"({negative_eur} EUR)."
             )
 
-    created = create_composite_crypto_transaction(session, data, master_key)
+    created = create_composite_crypto_transaction(session, data, master_key, origin=ORIGIN_MANUAL)
 
     rows = [
         CryptoTransactionBasicResponse(
@@ -352,7 +353,7 @@ def create_cross_account_transfer_route(
     destination, plus an optional FEE row in the source.
     """
     try:
-        created = create_cross_account_transfer(session, data, current_user.uuid, master_key)
+        created = create_cross_account_transfer(session, data, current_user.uuid, master_key, origin=ORIGIN_MANUAL)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -654,7 +655,9 @@ def bulk_import_transactions(
             tx_hash=item.tx_hash,
         )
 
-        resp = create_crypto_transaction(session, create_dto, master_key, group_uuid=item.group_uuid)
+        resp = create_crypto_transaction(
+            session, create_dto, master_key, group_uuid=item.group_uuid, origin=data.origin
+        )
 
         basic = CryptoTransactionBasicResponse(
             id=resp.id,
@@ -732,7 +735,7 @@ def bulk_composite_import_transactions(
             tx_hash=item.tx_hash,
             notes=item.notes,
         )
-        created = create_composite_crypto_transaction(session, composite_dto, master_key)
+        created = create_composite_crypto_transaction(session, composite_dto, master_key, origin=data.origin)
         total_atomic_rows += len(created)
 
     past_dates = [

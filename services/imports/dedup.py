@@ -2,7 +2,8 @@
 
 Data is encrypted at rest, so fingerprints are computed in memory after
 decryption, scoped to the target account. A fingerprint is
-(executed_at to the second, asset_key, type, normalized amount).
+(executed_at to the second, asset_key, type, normalized amount). Stock rows
+are matched more loosely on top of it (services/imports/stock_matching.py).
 """
 
 from datetime import datetime
@@ -38,17 +39,6 @@ def make_fingerprint(executed_at, asset_key: str, tx_type: str, amount) -> Finge
 def crypto_fingerprints(session: Session, account_id: str, master_key: str) -> set[Fingerprint]:
     """Fingerprints of every existing crypto transaction on the account."""
     from services.crypto_transaction import get_account_transactions
-
-    result: set[Fingerprint] = set()
-    for tx in get_account_transactions(session, account_id, master_key):
-        tx_type = tx.type.value if hasattr(tx.type, "value") else str(tx.type)
-        result.add(make_fingerprint(tx.executed_at, tx.asset_key, tx_type, tx.amount))
-    return result
-
-
-def stock_fingerprints(session: Session, account_id: str, master_key: str) -> set[Fingerprint]:
-    """Fingerprints of every existing stock transaction on the account."""
-    from services.stock_transaction import get_account_transactions
 
     result: set[Fingerprint] = set()
     for tx in get_account_transactions(session, account_id, master_key):

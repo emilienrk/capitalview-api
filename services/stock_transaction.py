@@ -1,7 +1,7 @@
 """Stock transaction services."""
 
 from decimal import Decimal
-from datetime import datetime, timedelta, date, timezone
+from datetime import datetime, date, timezone
 
 from sqlmodel import Session, select
 
@@ -19,6 +19,14 @@ from dtos import (
 from services.encryption import encrypt_data, decrypt_data, hash_index
 from services.market import get_stock_info, get_or_create_market_asset
 from services.analytics.fees import analyse_fees
+from services.stock_provisions import (
+    ProvisionChange,
+    ProvisionIsDerived,
+    cash_effect,
+    is_provision,
+    reconcile_provisions,
+)
+from services.transaction_origin import encrypt_origin, read_origin
 
 
 def bulk_tx_order_key(item_with_index: tuple[int, object]) -> tuple:
@@ -56,35 +64,22 @@ def bulk_create_stock_transactions(
     account_id: str,
     items: list,
     master_key: str,
-    skip_fingerprints: set | None = None,
-) -> tuple[list[TransactionResponse], int]:
+    origin: str | None = None,
+) -> tuple[list[TransactionResponse], list[ProvisionChange]]:
     """
     Create many stock transactions in replay order (shared by the bulk route
-    and the CSV import parsers).
+    and the CSV import parsers), then the account's provisions once: returns
+    the rows created and the provisions changed.
 
     ``items`` are objects with asset_key, type, amount, price_per_unit, fees,
-    executed_at, notes. Rows whose fingerprint is in ``skip_fingerprints``
-    are skipped (duplicate protection). Rows failing business validation
-    (e.g. SELL without inventory) are silently skipped, like the bulk route.
-
-    Returns:
-        (created_responses, skipped_duplicates)
+    executed_at, notes. Rows failing business validation (e.g. SELL without
+    inventory) are silently skipped, like the bulk route.
     """
-    from services.imports.dedup import make_fingerprint
-
     created: list[TransactionResponse] = []
-    skipped = 0
     ordered = [item for _, item in sorted(enumerate(items), key=bulk_tx_order_key)]
 
     for item in ordered:
         item_type = item.type.value if hasattr(item.type, "value") else str(item.type)
-
-        if skip_fingerprints is not None:
-            fp = make_fingerprint(item.executed_at, item.asset_key, item_type, item.amount)
-            if fp in skip_fingerprints:
-                skipped += 1
-                continue
-
         try:
             if item_type == "DEPOSIT":
                 resp = create_eur_deposit(
@@ -94,6 +89,9 @@ def bulk_create_stock_transactions(
                     executed_at=item.executed_at,
                     master_key=master_key,
                     notes=item.notes,
+                    fees=item.fees,
+                    origin=origin,
+                    reconcile=False,
                 )
             else:
                 create_dto = StockTransactionCreate(
@@ -106,12 +104,12 @@ def bulk_create_stock_transactions(
                     executed_at=item.executed_at,
                     notes=item.notes,
                 )
-                resp = create_stock_transaction(session, create_dto, master_key)
+                resp = create_stock_transaction(session, create_dto, master_key, origin=origin, reconcile=False)
             created.append(resp)
         except ValueError:
             continue
 
-    return created, skipped
+    return created, reconcile_provisions(session, hash_index(account_id, master_key), master_key)
 
 
 def _decrypt_transaction(tx: StockTransaction, master_key: str) -> TransactionResponse:
@@ -153,6 +151,7 @@ def _decrypt_transaction(tx: StockTransaction, master_key: str) -> TransactionRe
         notes=notes,
         total_cost=total_cost,
         fees_percentage=round(fees_pct, 2),
+        origin=read_origin(tx, master_key),
     )
 
 
@@ -165,6 +164,8 @@ def create_eur_deposit(
     notes: str | None = None,
     fees: Decimal = Decimal("0"),
     auto_provision: bool = False,
+    origin: str | None = None,
+    reconcile: bool = True,
 ) -> TransactionResponse:
     """Record a EUR cash deposit into a stock account.
 
@@ -172,7 +173,8 @@ def create_eur_deposit(
     truth, no market call needed).
 
     `auto_provision` marks a deposit the app wrote itself rather than one the
-    user declared: it never stands for a transfer from the bank.
+    user declared: it never stands for a transfer from the bank. A real one
+    takes over the provisions it covers (`reconcile`, docs/stock-ledger.md P3).
     """
     account_bidx = hash_index(account_uuid, master_key)
 
@@ -186,10 +188,13 @@ def create_eur_deposit(
         executed_at_enc=encrypt_data(executed_at.isoformat(), master_key),
         notes_enc=encrypt_data(notes, master_key) if notes else None,
         is_auto_provision=auto_provision,
+        origin_enc=encrypt_origin(origin, master_key),
     )
     session.add(transaction)
     session.commit()
     session.refresh(transaction)
+    if reconcile and not auto_provision:
+        reconcile_provisions(session, account_bidx, master_key)
 
     return TransactionResponse(
         id=transaction.uuid,
@@ -201,6 +206,7 @@ def create_eur_deposit(
         executed_at=executed_at,
         total_cost=amount - fees,
         fees_percentage=round((fees / amount * 100), 2) if amount > 0 else Decimal("0"),
+        origin=origin,
     )
 
 
@@ -215,20 +221,7 @@ def _compute_eur_balance(
         if hasattr(as_of, "tzinfo") and as_of.tzinfo is not None:
             as_of = as_of.astimezone(timezone.utc).replace(tzinfo=None)
         txs = [tx for tx in txs if tx.executed_at <= as_of]
-    txs.sort(key=lambda x: x.executed_at)
-    eur = Decimal("0")
-    for tx in txs:
-        if tx.type == "DEPOSIT" and tx.asset_key == "EUR":
-            eur += tx.amount - tx.fees
-        elif tx.type == "BUY" and tx.asset_key != "EUR":
-            eur -= (tx.amount * tx.price_per_unit) + tx.fees
-        elif tx.type in ("DIVIDEND", "GIFT"):
-            eur += (tx.amount * tx.price_per_unit) - tx.fees
-        elif tx.type == "SELL" and tx.asset_key != "EUR":
-            eur += (tx.amount * tx.price_per_unit) - tx.fees
-        elif tx.type == "WITHDRAW" and tx.asset_key == "EUR":
-            eur -= tx.amount + tx.fees
-    return eur
+    return sum((cash_effect(tx) for tx in txs), Decimal("0"))
 
 
 def _compute_held_quantity(
@@ -296,11 +289,13 @@ def create_stock_transaction(
     session: Session,
     data: StockTransactionCreate,
     master_key: str,
+    origin: str | None = None,
+    reconcile: bool = True,
 ) -> TransactionResponse:
     """Create a new encrypted stock transaction.
 
-    For BUY transactions: if the account has insufficient EUR cash, an automatic
-    EUR deposit is created first to cover the shortfall (without bank deduction).
+    A BUY the account lacks cash for is provisioned by `reconcile_provisions`
+    (docs/stock-ledger.md P2), once the row is stored.
     """
     if data.asset_key:
         data.asset_key = data.asset_key.strip()
@@ -314,27 +309,6 @@ def create_stock_transaction(
         if data.amount > held:
             raise ValueError(
                 f"Quantité vendue ({data.amount}) supérieure à la position détenue ({round(held, 8)})"
-            )
-
-    # Auto-fund EUR balance for BUY transactions if needed
-    if data.type.value == "BUY" and data.asset_key != "EUR":
-        cost = (data.amount * data.price_per_unit) + data.fees
-        current_eur = max(
-            _compute_eur_balance(
-                session,
-                data.account_id,
-                master_key,
-                as_of=data.executed_at,
-            ),
-            Decimal("0"),
-        )
-        shortage = cost - current_eur
-        if shortage > Decimal("0"):
-            # Auto-deposit happens 1 second before the BUY so it's replayed first
-            deposit_time = data.executed_at - timedelta(seconds=1)
-            create_eur_deposit(
-                session, data.account_id, round(shortage, 2), deposit_time, master_key,
-                notes="Provision automatique", auto_provision=True,
             )
 
     account_bidx = hash_index(data.account_id, master_key)
@@ -365,11 +339,15 @@ def create_stock_transaction(
         fees_enc=fees_enc,
         executed_at_enc=exec_at_enc,
         notes_enc=notes_enc,
+        origin_enc=encrypt_origin(origin, master_key),
     )
 
     session.add(transaction)
     session.commit()
     session.refresh(transaction)
+    if reconcile:
+        reconcile_provisions(session, account_bidx, master_key)
+        session.refresh(transaction)
 
     return _decrypt_transaction(transaction, master_key)
 
@@ -419,6 +397,8 @@ def update_stock_transaction(
 
     # Validate SELL quantity: compute held quantity excluding this transaction itself
     current = _decrypt_transaction(transaction, master_key)
+    if is_provision(transaction, current):
+        raise ProvisionIsDerived()
     effective_type = data.type.value if data.type is not None else current.type
     if effective_type == StockTransactionType.GIFT.value:
         data.asset_key, data.price_per_unit = "EUR", Decimal("1")
@@ -457,9 +437,40 @@ def update_stock_transaction(
 
     session.add(transaction)
     session.commit()
+    reconcile_provisions(session, transaction.account_id_bidx, master_key)
     session.refresh(transaction)
 
     return _decrypt_transaction(transaction, master_key)
+
+
+def overwrite_from_import(
+    session: Session, account_id: str, transaction_uuid: str, item, master_key: str, origin: str
+) -> bool:
+    """Replace a stored row with the imported one that stands for it, in place
+    (docs/stock-ledger.md D5): its id stays, the file's values and origin win.
+    False when the row is gone or the file's SELL would exceed the position;
+    the stored row is then left as it was. Provisions are left to the caller."""
+    transaction = session.get(StockTransaction, transaction_uuid)
+    if transaction is None or transaction.account_id_bidx != hash_index(account_id, master_key):
+        return False
+    item_type = item.type.value if hasattr(item.type, "value") else str(item.type)
+    if item_type == "SELL" and item.asset_key != "EUR":
+        held = _compute_held_quantity_by_bidx(
+            session, transaction.account_id_bidx, item.asset_key, master_key,
+            exclude_tx_uuid=transaction.uuid, as_of=item.executed_at,
+        )
+        if item.amount > held:
+            return False
+    transaction.amount_enc = encrypt_data(str(item.amount), master_key)
+    transaction.price_per_unit_enc = encrypt_data(str(item.price_per_unit), master_key)
+    transaction.fees_enc = encrypt_data(str(item.fees), master_key)
+    transaction.executed_at_enc = encrypt_data(item.executed_at.isoformat(), master_key)
+    if item.notes:
+        transaction.notes_enc = encrypt_data(item.notes, master_key)
+    transaction.origin_enc = encrypt_origin(origin, master_key)
+    session.add(transaction)
+    session.commit()
+    return True
 
 
 def delete_stock_transaction(
@@ -474,9 +485,13 @@ def delete_stock_transaction(
         return False
     if not _account_owned_by_user(session, transaction.account_id_bidx, user_uuid, master_key):
         return False
+    if is_provision(transaction, _decrypt_transaction(transaction, master_key)):
+        raise ProvisionIsDerived()
 
+    account_bidx = transaction.account_id_bidx
     session.delete(transaction)
     session.commit()
+    reconcile_provisions(session, account_bidx, master_key)
     return True
 
 

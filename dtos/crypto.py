@@ -1,7 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -96,6 +96,8 @@ class CryptoTransactionBulkCreate(BaseModel):
 class CryptoBulkImportRequest(BaseModel):
     account_id: str
     transactions: list[CryptoTransactionBulkCreate]
+    # Where the rows come from (services/transaction_origin.py).
+    origin: Literal["bulk", "photo"] = "bulk"
 
 
 class CryptoBulkImportResponse(BaseModel):
@@ -220,6 +222,8 @@ class CryptoBulkCompositeImportRequest(BaseModel):
     """Bulk import of composite operations from a CSV file."""
     account_id: str
     transactions: list[CryptoCompositeBulkItem]
+    # Where the rows come from (services/transaction_origin.py).
+    origin: Literal["bulk", "photo"] = "bulk"
 
 
 class CryptoBulkCompositeImportResponse(BaseModel):

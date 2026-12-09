@@ -65,6 +65,9 @@ class StockTransaction(SQLModel, table=True):
         default=False,
         sa_column=Column(sa.Boolean, nullable=False, server_default=sa.false()),
     )
+    # manual, csv:<parser>, bulk, photo or auto_provision (services/transaction_origin.py);
+    # NULL on rows stored before it existed.
+    origin_enc: str | None = Field(default=None, sa_column=Column(TEXT))
 
     created_at: datetime = Field(
         default=sa.func.now(),

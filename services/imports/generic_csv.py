@@ -34,6 +34,7 @@ from dtos.imports import (
     ImportConfirmResponse,
     ImportPreviewResponse,
     StockImportRowPreview,
+    StockProvisionChange,
 )
 from models.enums import CryptoTransactionType, StockTransactionType
 from services.imports._crypto_common import (
@@ -41,9 +42,10 @@ from services.imports._crypto_common import (
     MappedRow,
     build_crypto_preview,
 )
-from services.imports.base import ImportCategory, ImportParser
-from services.imports.dedup import make_fingerprint, stock_fingerprints
+from services.imports.base import ImportCategory, ImportParser, header_has
 from services.imports.registry import register
+from services.imports.stock_matching import KEEP, REPLACE, classify_stock_rows, resolve_stock_rows
+from services.transaction_origin import csv_origin
 
 _DATE_FORMATS = (
     "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
@@ -173,6 +175,7 @@ def parse_stock_rows(csv_content: str, options: dict) -> tuple[list[StockImportR
         raw_qty = get_mapped(line, mapping, "quantity")
         raw_price = get_mapped(line, mapping, "price")
         raw_fees = get_mapped(line, mapping, "fees")
+        notes = get_mapped(line, mapping, "notes") or None
 
         error = None
         executed_at = parse_generic_date(raw_date, date_format)
@@ -194,6 +197,12 @@ def parse_stock_rows(csv_content: str, options: dict) -> tuple[list[StockImportR
         if tx_type in ("DEPOSIT", "GIFT"):
             asset_key = "EUR"
             price = Decimal("1")
+            # Stored net, as the deposit form stores it: the fees never reach the account.
+            if quantity is not None and fees:
+                quantity = abs(quantity) - fees
+                fees = Decimal("0")
+                if quantity <= 0 and error is None:
+                    error = f"Montant inférieur aux frais: « {raw_qty} »"
 
         rows.append(StockImportRowPreview(
             row_index=i,
@@ -205,6 +214,7 @@ def parse_stock_rows(csv_content: str, options: dict) -> tuple[list[StockImportR
             fees=float(fees or 0),
             needs_asset_key=(asset_key is None and tx_type not in ("DEPOSIT", "WITHDRAW")),
             error=error,
+            notes=notes,
         ))
 
     return rows, warnings
@@ -223,16 +233,49 @@ class _StockItem:
         self.notes = row.notes
 
 
-def flag_stock_duplicates(rows: list[StockImportRowPreview], existing_fps: set) -> int:
-    count = 0
-    for row in rows:
-        if row.error:
-            continue
-        fp = make_fingerprint(row.executed_at, row.asset_key or "", row.type, row.amount)
-        if fp in existing_fps:
-            row.is_duplicate = True
-            count += 1
-    return count
+class _Planned:
+    """A previewed row as the provision replay reads it (stored rows' shape)."""
+
+    def __init__(self, row: StockImportRowPreview):
+        from services.imports.stock_matching import as_utc
+
+        self.type = row.type
+        self.asset_key = row.asset_key or ""
+        self.amount = Decimal(str(row.amount))
+        self.price_per_unit = Decimal(str(row.price_per_unit))
+        self.fees = Decimal(str(row.fees))
+        self.executed_at = as_utc(row.executed_at)
+
+
+def _stored_rows(session: Session, account_id: str, master_key: str) -> list:
+    from services.encryption import hash_index
+    from services.stock_provisions import read_account
+
+    real, _ = read_account(session, hash_index(account_id, master_key), master_key)
+    return [tx for _, tx in real]
+
+
+def _provision_preview(
+    session: Session, account_id: str, master_key: str, rows: list[StockImportRowPreview]
+) -> list[StockProvisionChange]:
+    """The provisions the import changes, with each row's default decision."""
+    from services.encryption import hash_index
+    from services.stock_provisions import simulate_provisions
+
+    written = [r for r in rows if not r.error and r.decision in (KEEP, REPLACE)]
+    removed = {r.match.id for r in written if r.decision == REPLACE and r.match}
+    changes = simulate_provisions(
+        session, hash_index(account_id, master_key), master_key, [_Planned(r) for r in written], removed
+    )
+    return [
+        StockProvisionChange(
+            executed_at=c.executed_at.isoformat(),
+            before=c.before,
+            after=c.after,
+            absorbed_by=[at.isoformat() for at in c.absorbed_by],
+        )
+        for c in changes
+    ]
 
 
 def execute_stock_rows(
@@ -241,11 +284,12 @@ def execute_stock_rows(
     rows: list[StockImportRowPreview],
     master_key: str,
     skip_duplicates: bool,
+    source_id: str,
 ) -> ImportConfirmResponse:
     """Shared execute for every stock parser (generic, Degiro, Trade Republic)."""
     from fastapi import HTTPException, status
 
-    from services.stock_transaction import bulk_create_stock_transactions
+    from services.stock_transaction import bulk_create_stock_transactions, overwrite_from_import
 
     errored = [r for r in rows if r.error]
     if errored:
@@ -260,17 +304,22 @@ def execute_stock_rows(
             detail=f"{len(missing_asset)} ligne(s) sans actif identifié (ISIN/symbole) — complétez-les avant de confirmer",
         )
 
-    skip_fps = None
-    if skip_duplicates:
-        skip_fps = stock_fingerprints(session, account_id, master_key)
-
-    created, skipped = bulk_create_stock_transactions(
-        session, account_id, [_StockItem(r) for r in rows], master_key,
-        skip_fingerprints=skip_fps,
+    origin = csv_origin(source_id)
+    create, replace, skipped = resolve_stock_rows(rows, _stored_rows(session, account_id, master_key), skip_duplicates)
+    replaced = 0
+    for row, target in replace:
+        if overwrite_from_import(session, account_id, target, _StockItem(row), master_key, origin):
+            replaced += 1
+        else:
+            skipped += 1
+    created, changes = bulk_create_stock_transactions(
+        session, account_id, [_StockItem(r) for r in create], master_key, origin=origin,
     )
     return ImportConfirmResponse(
         imported_count=len(created),
         skipped_duplicates=skipped,
+        replaced_count=replaced,
+        provisions_changed=len(changes),
     )
 
 
@@ -296,20 +345,20 @@ class StockImportParser(ImportParser):
     ) -> ImportPreviewResponse:
         rows, warnings = self.parse(csv_content, options)
 
-        duplicates = 0
+        provisions = None
         if account_id and master_key:
-            duplicates = flag_stock_duplicates(
-                rows, stock_fingerprints(session, account_id, master_key)
-            )
+            classify_stock_rows(rows, _stored_rows(session, account_id, master_key))
+            provisions = _provision_preview(session, account_id, master_key, rows)
 
         return ImportPreviewResponse(
             source_id=self.source_id,
             category=self.category.value,
             total_rows=len(rows),
-            duplicates_count=duplicates,
+            duplicates_count=sum(1 for r in rows if r.status != "new"),
             error_rows=sum(1 for r in rows if r.error),
             warnings=warnings,
             stock_rows=rows,
+            stock_provisions=provisions,
         )
 
     def execute(
@@ -320,7 +369,7 @@ class StockImportParser(ImportParser):
         master_key: str,
     ) -> ImportConfirmResponse:
         return execute_stock_rows(
-            session, account_id, payload.stock_rows or [], master_key, payload.skip_duplicates
+            session, account_id, payload.stock_rows or [], master_key, payload.skip_duplicates, self.source_id
         )
 
 
@@ -332,12 +381,29 @@ class GenericStockParser(StockImportParser):
     label = "CSV générique (actions) avec mapping de colonnes"
     file_hint = "n'importe quel CSV de courtier (mapping manuel des colonnes)"
     supports_mapping = True
+    # The columns of the former CSV import, which a file carrying them needs no mapping for.
+    default_mapping = {
+        "date": "executed_at",
+        "type": "type",
+        "asset": "asset_key",
+        "quantity": "amount",
+        "price": "price_per_unit",
+        "fees": "fees",
+        "notes": "notes",
+    }
+    template_csv = (
+        "asset_key,type,amount,price_per_unit,fees,executed_at,notes\n"
+        "US0378331005,BUY,10,150.50,2.99,2026-01-15T10:30:00,Premier achat\n"
+        "US88160R1014,SELL,5,250.00,1.50,2026-01-20T14:00:00,\n"
+        "EUR,DEPOSIT,1000,,2.50,2026-01-22T09:00:00,Dépôt net de frais\n"
+    )
 
     def detect(self, csv_content: str) -> float:
-        return 0.0  # never auto-detected
+        # Only a file already in the default columns: any other is mapped by hand.
+        return 0.9 if header_has(csv_content, *self.default_mapping.values()) else 0.0
 
     def parse(self, csv_content: str, options: dict) -> tuple[list[StockImportRowPreview], list[str]]:
-        return parse_stock_rows(csv_content, options)
+        return parse_stock_rows(csv_content, {**options, "mapping": options.get("mapping") or self.default_mapping})
 
 
 # ── Generic CRYPTO parser ────────────────────────────────────

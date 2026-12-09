@@ -30,6 +30,7 @@ from models.market import MarketAsset, MarketPriceHistory
 from services.crypto_transaction import create_crypto_transaction
 from services.imports.base import ImportCategory, ImportParser
 from services.imports.dedup import Fingerprint, crypto_fingerprints, make_fingerprint
+from services.transaction_origin import csv_origin
 
 logger = logging.getLogger(__name__)
 
@@ -311,6 +312,7 @@ class CryptoImportParser(ImportParser):
             session, account_id, groups, master_key,
             skip_duplicates=payload.skip_duplicates,
             existing_fps=existing_fps,
+            origin=csv_origin(self.source_id),
         )
         return ImportConfirmResponse(
             imported_count=imported,
@@ -326,6 +328,7 @@ def execute_crypto_groups(
     master_key: str,
     skip_duplicates: bool = False,
     existing_fps: set[Fingerprint] | None = None,
+    origin: str | None = None,
 ) -> tuple[int, int]:
     """
     Create all atomic transaction rows from confirmed import groups.
@@ -374,7 +377,7 @@ def execute_crypto_groups(
             # its own, it is the platform's own funding line.
             counterpart = len(group.rows) > 1 and tx.type is CryptoTransactionType.DEPOSIT
             create_crypto_transaction(
-                session, tx, master_key, group_uuid=group_uuid, auto_provision=counterpart,
+                session, tx, master_key, group_uuid=group_uuid, auto_provision=counterpart, origin=origin,
             )
             total_imported += 1
 
@@ -388,7 +391,7 @@ def execute_crypto_groups(
                 price_per_unit=Decimal("1"),
                 executed_at=timestamp,
             )
-            create_crypto_transaction(session, anchor, master_key, group_uuid=group_uuid)
+            create_crypto_transaction(session, anchor, master_key, group_uuid=group_uuid, origin=origin)
             total_imported += 1
 
     return total_imported, skipped

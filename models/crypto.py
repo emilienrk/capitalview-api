@@ -65,6 +65,9 @@ class CryptoTransaction(SQLModel, table=True):
         default=False,
         sa_column=Column(sa.Boolean, nullable=False, server_default=sa.false()),
     )
+    # The group's origin, on every leg (services/transaction_origin.py); NULL on
+    # rows stored before it existed.
+    origin_enc: str | None = Field(default=None, sa_column=Column(TEXT))
 
     created_at: datetime = Field(
         default=sa.func.now(),

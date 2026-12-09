@@ -226,6 +226,7 @@ datés ; tout le reste est commun (`_crypto_common.py`) :
 4. **Doublons** : empreinte (date à la seconde, actif, type, montant) calculée
    en mémoire après déchiffrement. Un paquet n'est ignoré que si **toutes** ses
    lignes existent déjà.
+5. **Origine** : chaque ligne du paquet porte `csv:<parser>` (`docs/stock-ledger.md`, O1).
 
 Côté Binance, `Withdraw` devient un `TRANSFER` (neutre) et un `Deposit` de
 crypto un `BUY` à prix nul, qui demande sa valeur EUR comme un échange.

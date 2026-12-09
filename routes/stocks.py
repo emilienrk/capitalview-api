@@ -58,6 +58,8 @@ from services.stock_transaction import (
 from services.market import search_assets as _search_assets_svc, get_assets_bulk_info
 from services.account_history import rebuild_after_opening_change, trigger_post_transaction_updates
 from services.encryption import decrypt_data, hash_index
+from services.stock_provisions import ProvisionIsDerived, history_floor
+from services.transaction_origin import ORIGIN_MANUAL
 
 router = APIRouter(prefix="/stocks", tags=["Stocks"])
 
@@ -202,7 +204,8 @@ def create_account_deposit(
         raise HTTPException(status_code=404, detail="Account not found or access denied")
 
     result = create_eur_deposit(
-        session, account_id, data.amount, data.executed_at, master_key, data.notes, data.fees
+        session, account_id, data.amount, data.executed_at, master_key, data.notes, data.fees,
+        origin=ORIGIN_MANUAL,
     )
 
     executed_date = data.executed_at.date() if hasattr(data.executed_at, "date") else data.executed_at
@@ -212,7 +215,7 @@ def create_account_deposit(
         master_key=master_key,
         account_id=account_id,
         asset_type=AssetType.STOCK,
-        affected_dates=[executed_date],
+        affected_dates=[executed_date, *history_floor([executed_date])],
         affected_assets=["EUR"],
     )
 
@@ -234,7 +237,7 @@ def create_transaction(
         raise HTTPException(status_code=404, detail="Account not found or access denied")
     
     try:
-        result = create_stock_transaction(session, data, master_key)
+        result = create_stock_transaction(session, data, master_key, origin=ORIGIN_MANUAL)
         
         executed_date = data.executed_at.date() if hasattr(data.executed_at, "date") else data.executed_at
         trigger_post_transaction_updates(
@@ -243,7 +246,7 @@ def create_transaction(
             master_key=master_key,
             account_id=data.account_id,
             asset_type=AssetType.STOCK,
-            affected_dates=[executed_date],
+            affected_dates=[executed_date, *history_floor([executed_date])],
             affected_assets=[data.asset_key],
         )
         
@@ -318,11 +321,13 @@ def update_transaction(
             master_key=master_key,
             account_id_bidx=tx_model.account_id_bidx,
             asset_type=AssetType.STOCK,
-            affected_dates=[old_date, new_date],
+            affected_dates=[old_date, new_date, *history_floor([old_date, new_date])],
             affected_assets=[result.asset_key],
         )
         
         return result
+    except ProvisionIsDerived as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except Exception:
         raise HTTPException(status_code=403, detail="Access denied (Decryption failed)")
 
@@ -344,7 +349,10 @@ def delete_transaction(
     account_id_bidx = tx_model.account_id_bidx if tx_model else None
     executed_date = tx.executed_at.date() if tx.executed_at and hasattr(tx.executed_at, "date") else None
 
-    delete_stock_transaction(session, transaction_id, current_user.uuid, master_key)
+    try:
+        delete_stock_transaction(session, transaction_id, current_user.uuid, master_key)
+    except ProvisionIsDerived as e:
+        raise HTTPException(status_code=409, detail=str(e))
 
     trigger_post_transaction_updates(
         session=session,
@@ -352,7 +360,7 @@ def delete_transaction(
         master_key=master_key,
         account_id_bidx=account_id_bidx,
         asset_type=AssetType.STOCK,
-        affected_dates=[executed_date],
+        affected_dates=[executed_date, *history_floor([executed_date])],
         affected_assets=[tx.asset_key],
     )
 
@@ -387,7 +395,7 @@ def bulk_import_transactions(
         raise HTTPException(status_code=404, detail="Account not found")
 
     created, _ = bulk_create_stock_transactions(
-        session, data.account_id, data.transactions, master_key
+        session, data.account_id, data.transactions, master_key, origin=data.origin
     )
     created_responses = [
         StockTransactionBasicResponse(
@@ -415,7 +423,7 @@ def bulk_import_transactions(
         master_key=master_key,
         account_id=data.account_id,
         asset_type=AssetType.STOCK,
-        affected_dates=past_dates,
+        affected_dates=[*past_dates, *history_floor(past_dates)],
         affected_assets=[item.asset_key for item in data.transactions if item.asset_key]
     )
 

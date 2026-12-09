@@ -26,6 +26,9 @@ class TransactionResponse(BaseModel):
     total_cost: Decimal
     fees_percentage: Decimal
     group_uuid: str | None = None
+    # manual, csv:<parser>, bulk, photo, auto_provision; None when unknown
+    # (services/transaction_origin.py).
+    origin: str | None = None
     current_price: Decimal | None = None
     current_value: Decimal | None = None
     profit_loss: Decimal | None = None

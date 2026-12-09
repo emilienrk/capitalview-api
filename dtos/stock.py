@@ -3,7 +3,7 @@
 from datetime import datetime
 from decimal import Decimal
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field
 
@@ -97,6 +97,8 @@ class StockBulkImportRequest(BaseModel):
     """Bulk import multiple stock transactions for a given account."""
     account_id: str
     transactions: list[StockTransactionBulkCreate]
+    # Where the rows come from (services/transaction_origin.py).
+    origin: Literal["bulk", "photo"] = "bulk"
 
 
 class StockBulkImportResponse(BaseModel):

@@ -51,6 +51,16 @@ class ImportPreviewRequest(BaseModel):
     options: dict = Field(default_factory=dict)
 
 
+class StockImportMatch(BaseModel):
+    """The stored transaction an imported row looks like (docs/stock-ledger.md D1)."""
+    id: str
+    executed_at: str
+    amount: float
+    price_per_unit: float
+    fees: float = 0.0
+    origin: str | None = None
+
+
 class StockImportRowPreview(BaseModel):
     """One parsed stock transaction row."""
     row_index: int
@@ -66,6 +76,22 @@ class StockImportRowPreview(BaseModel):
     is_duplicate: bool = False
     error: str | None = None
     notes: str | None = None
+    # "new", "duplicate", "probable_duplicate", "replaces_manual" or "ambiguous"
+    # (services.imports.stock_matching).
+    status: str = "new"
+    match: StockImportMatch | None = None
+    # The user's call: "keep" (import it), "skip" or "replace" (the match).
+    decision: str | None = None
+
+
+class StockProvisionChange(BaseModel):
+    """An automatic provision the import changes (docs/stock-ledger.md P3).
+    `after` None: it goes; `before` None: it is new."""
+    executed_at: str
+    before: Decimal | None = None
+    after: Decimal | None = None
+    # The deposits booked after the BUY that took it over.
+    absorbed_by: list[str] = Field(default_factory=list)
 
 
 class BankImportTransactionPreview(BaseModel):
@@ -130,6 +156,8 @@ class ImportPreviewResponse(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     crypto: BinanceImportPreviewResponse | None = None
     stock_rows: list[StockImportRowPreview] | None = None
+    # Stock only: the provisions the import, as previewed, changes.
+    stock_provisions: list[StockProvisionChange] | None = None
     bank_transactions: list[BankImportTransactionPreview] | None = None
     bank_curve: BankImportCurvePreview | None = None
     # Bank-linked account only: the first day the bank's own history covers.
@@ -164,7 +192,9 @@ class ImportConfirmResponse(BaseModel):
     skipped_duplicates: int = 0
     groups_count: int | None = None
     covered_by_bank_count: int = 0
-    # Adjustments the import replaced.
+    # Adjustments the import replaced; for stocks, the stored rows it replaced.
     replaced_count: int = 0
+    # Stock only: automatic provisions changed or removed.
+    provisions_changed: int = 0
     # The opening balance the import carried back, if it reached over it.
     carried: BankImportCarriedEntry | None = None

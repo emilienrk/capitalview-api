@@ -7,6 +7,7 @@
 | `services/banking/`, `routes/banking.py`, `dtos/banking.py`, `mcp_server/tools.py` (partie banque) | `docs/bank-sorting.md` : règles R1 à R56, textes d'interface, journal |
 | `services/bank_ledger.py`, `services/imports/bank_csv.py`, `routes/bank.py` | `docs/bank-ledger.md` : règles L1 à L9, journal |
 | `services/crypto_transaction.py`, `services/crypto_account.py` | `docs/crypto-ledger.md` |
+| `services/stock_transaction.py`, `services/stock_provisions.py`, `services/imports/stock_matching.py`, `services/transaction_origin.py` | `docs/stock-ledger.md` : règles O1, P1 à P4, D1 à D5 |
 | tout ce qui touche une devise | `docs/currencies.md` |
 
 Ces documents décrivent le comportement voulu, et le code s'y conforme. Un écart entre les deux est un bug à trancher,

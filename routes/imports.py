@@ -26,6 +26,7 @@ from services.crypto_account import get_crypto_account
 from services.imports.base import MAX_CSV_BYTES, MAX_CSV_ROWS, ImportCategory, ImportParser
 from services.imports.registry import detect_source, get_parser, list_parsers
 from services.stock_account import get_stock_account
+from services.stock_provisions import history_floor
 
 router = APIRouter(prefix="/imports", tags=["Imports"])
 
@@ -194,6 +195,8 @@ def confirm_import(
                 pass
             if row.asset_key and row.asset_key not in FIAT_ASSET_KEYS:
                 affected_assets.add(row.asset_key)
+        if parser.category == ImportCategory.STOCK:
+            past_dates += history_floor(past_dates)
 
         trigger_post_transaction_updates(
             session=session,

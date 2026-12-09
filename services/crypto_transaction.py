@@ -21,6 +21,7 @@ from dtos.crypto import CryptoCompositeTransactionCreate, CrossAccountTransferCr
 from services.encryption import encrypt_data, decrypt_data, hash_index
 from services.market import get_crypto_info, get_crypto_price, get_exchange_rate
 from services.crypto_group_cost import split_group_cost
+from services.transaction_origin import encrypt_origin, read_origin
 
 
 def _decrypt_transaction(
@@ -58,6 +59,7 @@ def _decrypt_transaction(
         total_cost=total_cost,
         fees_percentage=Decimal("100") if is_fee_row else Decimal("0"),
         group_uuid=tx.group_uuid,
+        origin=read_origin(tx, master_key),
     )
 
 
@@ -81,6 +83,7 @@ def create_crypto_transaction(
     master_key: str,
     group_uuid: str | None = None,
     auto_provision: bool = False,
+    origin: str | None = None,
 ) -> TransactionResponse:
     """`auto_provision` marks a EUR leg the app wrote itself beside another row
     of the same group: it never stands for a transfer from the bank."""
@@ -110,6 +113,7 @@ def create_crypto_transaction(
         tx_hash_enc=tx_hash_enc,
         group_uuid=group_uuid,
         is_auto_provision=auto_provision,
+        origin_enc=encrypt_origin(origin, master_key),
     )
 
     session.add(transaction)
@@ -123,6 +127,7 @@ def create_composite_crypto_transaction(
     session: Session,
     data: CryptoCompositeTransactionCreate,
     master_key: str,
+    origin: str | None = None,
 ) -> list[TransactionResponse]:
     group = str(uuid4())
     rows: list[TransactionResponse] = []
@@ -139,7 +144,7 @@ def create_composite_crypto_transaction(
             tx_hash=data.tx_hash,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, gift, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, gift, master_key, group_uuid=group, origin=origin))
         return rows
 
     # A crypto received as a gift is written as a crypto deposit whose euros were
@@ -166,7 +171,7 @@ def create_composite_crypto_transaction(
         )
         # The app funds the purchase itself: this EUR never came from the bank.
         rows.append(
-            create_crypto_transaction(session, fiat_deposit, master_key, group_uuid=group, auto_provision=True)
+            create_crypto_transaction(session, fiat_deposit, master_key, group_uuid=group, auto_provision=True, origin=origin)
         )
 
         buy = CryptoTransactionCreate(
@@ -179,7 +184,7 @@ def create_composite_crypto_transaction(
             tx_hash=data.tx_hash,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, buy, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, buy, master_key, group_uuid=group, origin=origin))
 
         spend_eur = CryptoTransactionCreate(
             account_id=data.account_id,
@@ -190,7 +195,7 @@ def create_composite_crypto_transaction(
             executed_at=data.executed_at,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, spend_eur, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, spend_eur, master_key, group_uuid=group, origin=origin))
         return rows
 
     if composite_type in (
@@ -207,7 +212,7 @@ def create_composite_crypto_transaction(
             tx_hash=data.tx_hash,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, withdraw, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, withdraw, master_key, group_uuid=group, origin=origin))
         return rows
     
 
@@ -225,7 +230,7 @@ def create_composite_crypto_transaction(
             tx_hash=data.tx_hash,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, single, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, single, master_key, group_uuid=group, origin=origin))
         return rows
 
     if composite_type == CryptoCompositeTransactionType.SELL_TO_FIAT:
@@ -246,7 +251,7 @@ def create_composite_crypto_transaction(
             tx_hash=data.tx_hash,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, spend_crypto, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, spend_crypto, master_key, group_uuid=group, origin=origin))
 
         if fiat_amount > 0:
             fiat_price = (
@@ -266,7 +271,7 @@ def create_composite_crypto_transaction(
             )
             # The proceeds of the sale, credited on the platform itself.
             rows.append(
-                create_crypto_transaction(session, deposit_fiat, master_key, group_uuid=group, auto_provision=True)
+                create_crypto_transaction(session, deposit_fiat, master_key, group_uuid=group, auto_provision=True, origin=origin)
             )
 
         fee_sym = (data.fee_asset_key or "").upper()
@@ -282,7 +287,7 @@ def create_composite_crypto_transaction(
                 tx_hash=data.tx_hash,
                 notes=data.notes,
             )
-            rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group))
+            rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group, origin=origin))
 
         return rows
 
@@ -297,7 +302,7 @@ def create_composite_crypto_transaction(
             tx_hash=data.tx_hash,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group, origin=origin))
         return rows
 
     if composite_type == CryptoCompositeTransactionType.EXIT:
@@ -311,7 +316,7 @@ def create_composite_crypto_transaction(
             tx_hash=data.tx_hash,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, transfer, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, transfer, master_key, group_uuid=group, origin=origin))
 
         fee_sym = (data.fee_asset_key or "").upper()
         fee_qty = data.fee_amount or Decimal("0")
@@ -324,7 +329,7 @@ def create_composite_crypto_transaction(
                 price_per_unit=_fee_price_per_unit(session, fee_sym, data.executed_at.date()),
                 executed_at=data.executed_at,
             )
-            rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group))
+            rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group, origin=origin))
         return rows
 
     eur_amount = data.eur_amount or Decimal("0")
@@ -369,7 +374,7 @@ def create_composite_crypto_transaction(
         tx_hash=data.tx_hash,
         notes=data.notes,
     )
-    rows.append(create_crypto_transaction(session, primary, master_key, group_uuid=group))
+    rows.append(create_crypto_transaction(session, primary, master_key, group_uuid=group, origin=origin))
 
     if quote_sym and quote_qty > 0:
         if quote_sym in FIAT_ASSET_KEYS:
@@ -387,7 +392,7 @@ def create_composite_crypto_transaction(
             price_per_unit=spend_price,
             executed_at=data.executed_at,
         )
-        rows.append(create_crypto_transaction(session, spend, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, spend, master_key, group_uuid=group, origin=origin))
 
     need_anchor = (
         (quote_sym and quote_sym not in FIAT_ASSET_KEYS)
@@ -402,7 +407,7 @@ def create_composite_crypto_transaction(
             price_per_unit=Decimal("1"),
             executed_at=data.executed_at,
         )
-        rows.append(create_crypto_transaction(session, anchor, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, anchor, master_key, group_uuid=group, origin=origin))
 
     if has_crypto_fee:
         fee_row = CryptoTransactionCreate(
@@ -413,7 +418,7 @@ def create_composite_crypto_transaction(
             price_per_unit=_fee_price_per_unit(session, fee_sym, data.executed_at.date()),
             executed_at=data.executed_at,
         )
-        rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group, origin=origin))
 
     return rows
 
@@ -511,6 +516,7 @@ def create_cross_account_transfer(
     data: "CrossAccountTransferCreate",
     user_uuid: str,
     master_key: str,
+    origin: str | None = None,
 ) -> list[TransactionResponse]:
     """
     Create a cross-account crypto transfer.
@@ -552,7 +558,7 @@ def create_cross_account_transfer(
         tx_hash=data.tx_hash,
         notes=data.notes,
     )
-    rows.append(create_crypto_transaction(session, tx_out, master_key, group_uuid=group))
+    rows.append(create_crypto_transaction(session, tx_out, master_key, group_uuid=group, origin=origin))
 
     # 2a. ANCHOR in destination — establishes cost basis equal to the
     #     book value that left the source account (quantity × PRU_source).
@@ -568,7 +574,7 @@ def create_cross_account_transfer(
         executed_at=data.executed_at,
         notes=data.notes,
     )
-    rows.append(create_crypto_transaction(session, anchor_in, master_key, group_uuid=group))
+    rows.append(create_crypto_transaction(session, anchor_in, master_key, group_uuid=group, origin=origin))
 
     # 2b. Inbound BUY (price=0) in destination — quantity row paired with anchor
     tx_in = CryptoTransactionCreate(
@@ -581,7 +587,7 @@ def create_cross_account_transfer(
         tx_hash=data.tx_hash,
         notes=data.notes,
     )
-    rows.append(create_crypto_transaction(session, tx_in, master_key, group_uuid=group))
+    rows.append(create_crypto_transaction(session, tx_in, master_key, group_uuid=group, origin=origin))
 
     # 3. Optional on-chain fee row in source account
     fee_sym = (data.fee_asset_key or "").upper()
@@ -597,7 +603,7 @@ def create_cross_account_transfer(
             tx_hash=data.tx_hash,
             notes=data.notes,
         )
-        rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group))
+        rows.append(create_crypto_transaction(session, fee_row, master_key, group_uuid=group, origin=origin))
 
     return rows
 

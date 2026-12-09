@@ -35,6 +35,7 @@ from services.imports._crypto_common import (
     execute_crypto_groups,
 )
 from services.imports.base import csv_header_line
+from services.transaction_origin import csv_origin
 from services.imports.registry import register
 
 # ── Internal dataclass ────────────────────────────────────────
@@ -249,7 +250,9 @@ def execute_import(
     For groups that ``needs_eur_input`` and have a non-zero ``eur_amount``,
     an additional ANCHOR EUR row is inserted.
     """
-    total_imported, _ = execute_crypto_groups(session, account_id, groups, master_key)
+    total_imported, _ = execute_crypto_groups(
+        session, account_id, groups, master_key, origin=csv_origin("binance")
+    )
     return BinanceImportConfirmResponse(
         imported_count=total_imported,
         groups_count=len(groups),

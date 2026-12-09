@@ -70,8 +70,10 @@ def _wallet(session: Session, master_key: str) -> None:
 
 
 def _deposit(session: Session, master_key: str, day: str, amount: str, account: str = PEA, **kwargs):
+    # Stored as is: recomputing the provisions would drop one standing alone.
     return create_eur_deposit(
-        session, account, Decimal(amount), datetime.fromisoformat(f"{day}T10:00:00"), master_key, **kwargs
+        session, account, Decimal(amount), datetime.fromisoformat(f"{day}T10:00:00"), master_key,
+        reconcile=False, **kwargs
     )
 
 
