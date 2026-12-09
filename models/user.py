@@ -105,6 +105,9 @@ class UserSettings(SQLModel, table=True):
     open_banking_enabled: bool = Field(default=False, nullable=False)
     cashflow_module_enabled: bool = Field(default=True, nullable=False)
     wealth_module_enabled: bool = Field(default=True, nullable=False)
+    # Opt-in while the analysis page is in beta: its figures can still move,
+    # so the user chooses to see it.
+    analysis_module_enabled: bool = Field(default=False, nullable=False)
     ai_feature_enabled: bool = Field(default=False, nullable=False)
     # Preferred provider per capability (None = auto-select from priority list)
     ai_vision_provider: str | None = Field(default=None, nullable=True)

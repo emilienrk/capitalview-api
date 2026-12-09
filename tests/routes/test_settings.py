@@ -335,3 +335,18 @@ def test_ui_look_defaults_persists_and_rejects_junk(session, master_key):
     assert data["ui_palette"] == "prune"
 
     assert client.put("/settings", json={"ui_style": "<script>"}).status_code == 422
+
+
+def test_the_analysis_page_is_off_until_the_user_turns_it_on(session, master_key):
+    client = TestClient(app)
+
+    assert client.get("/settings").json()["analysis_module_enabled"] is False
+
+    r = client.put("/settings", json={"analysis_module_enabled": True})
+    assert r.status_code == 200
+    assert r.json()["analysis_module_enabled"] is True
+    assert client.get("/settings").json()["analysis_module_enabled"] is True
+
+    # A patch that leaves it out keeps it as it was
+    r = client.put("/settings", json={"theme": "dark"})
+    assert r.json()["analysis_module_enabled"] is True
