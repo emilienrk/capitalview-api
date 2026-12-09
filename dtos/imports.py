@@ -59,6 +59,8 @@ class StockImportMatch(BaseModel):
     price_per_unit: float
     fees: float = 0.0
     origin: str | None = None
+    # Same in every field the import writes: replacing it would change nothing (D4).
+    identical: bool = False
 
 
 class StockImportRowPreview(BaseModel):

@@ -68,6 +68,9 @@ possible. Quand une ligne du fichier et ses semblables n'ont pas autant de ligne
 | `replaces_manual` | semblable à une saisie (`manual`) | remplacer : l'avis d'opéré fait foi, comme côté banque (L8) |
 | `ambiguous` | D3 | voir D3 |
 
+Une ligne identique en tout ce qu'un remplacement écrirait (date à la seconde, quantité, prix, frais, notes) n'offre
+que Ignorer et Garder les deux (`match.identical`) : la remplacer ne changerait que son origine.
+
 **D5. Remplacer, c'est réécrire la ligne stockée en place** : son id reste, ses quantité, prix, frais, date et notes
 deviennent ceux du fichier, et son origine `csv:<parser>`. Rien n'est supprimé, et une vente qui dépasserait alors la
 position laisse la ligne telle quelle. La confirmation reclasse tout côté serveur : un remplacement ne vise qu'une des
@@ -88,3 +91,7 @@ sans aucune détection de doublon. Mesuré sur le dump de prod du 22/11 (315 lig
   disparaissent. Le 1 000 € daté de 9 h précède les achats de 10 h 47 et 10 h 49 et laisse 199,97 € d'espèces, qui
   couvrent les 61,59 € du 12/11 : ce n'était ni un vrai manque ni un décalage de date, mais le reste de ce versement
   jamais saisi. Fenêtre de 7 ou de 14 jours : même résultat.
+
+**2026-12-09, essai en local.** Réimport du relevé espèces PEA sur la base de dev : les 56 lignes sortent « déjà
+importées », toutes identiques à l'existant. Remplacer n'y apportait rien : une ligne identique n'offre plus que Ignorer
+et Garder les deux (D4).

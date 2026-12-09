@@ -188,3 +188,15 @@ def test_a_deposit_typed_in_the_form_is_marked_manual(session: Session, master_k
 
     origins = {tx.amount: tx.origin for tx in get_account_transactions(session, PEA, master_key)}
     assert origins == {Decimal("50"): ORIGIN_MANUAL, Decimal("20"): None}
+
+
+def test_a_row_identical_in_every_written_field_says_so(session: Session, master_key: str):
+    _typed_buy(session, master_key, datetime(2026, 11, 6, 10, 47, 39), origin=csv_origin("generic_stock"))
+
+    same, other_fees = _preview(
+        session, master_key,
+        f"{ISIN};BUY;4;97,24;0;2026-11-06T10:47:39;\n{ISIN};BUY;4;97,24;1,5;2026-11-06T10:47:39;\n",
+    ).stock_rows
+
+    assert same.match.identical is True
+    assert other_fees.match.identical is False

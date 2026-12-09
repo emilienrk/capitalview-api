@@ -106,6 +106,16 @@ def _is_exact(row: StockImportRowPreview, tx) -> bool:
     )
 
 
+def _is_identical(row: StockImportRowPreview, tx) -> bool:
+    """Every field a replacement would write already holds the file's value."""
+    return (
+        _is_exact(row, tx)
+        and _decimal(row.price_per_unit) == Decimal(tx.price_per_unit)
+        and _decimal(row.fees) == Decimal(tx.fees)
+        and (row.notes or None) == (tx.notes or None)
+    )
+
+
 def _distance(row: StockImportRowPreview, tx) -> tuple:
     at = as_utc(row.executed_at)
     seconds = abs((at - tx.executed_at).total_seconds()) if at else 0
@@ -186,6 +196,7 @@ def classify_stock_rows(rows: list[StockImportRowPreview], stored: list) -> list
             price_per_unit=float(tx.price_per_unit),
             fees=float(tx.fees),
             origin=tx.origin,
+            identical=_is_identical(row, tx),
         )
         if not clear:
             # More look-alikes on one side than the other: a row left without a
