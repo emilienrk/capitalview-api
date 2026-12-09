@@ -32,7 +32,7 @@ class User(SQLModel, table=True):
     # TOTP secret encrypted with a server key (must be verifiable before the MK is released)
     totp_secret_enc: str | None = Field(default=None, sa_column=Column(TEXT))
     totp_enabled: bool = Field(default=False, nullable=False)
-    totp_last_used_step: int | None = Field(default=None)
+    totp_last_used_step: int | None = Field(default=None, sa_type=sa.BigInteger)
     created_at: datetime = Field(
         default=sa.func.now(),
         sa_column=Column(sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False)
