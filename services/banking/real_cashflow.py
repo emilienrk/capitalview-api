@@ -35,6 +35,7 @@ from dtos.banking import (
     RealCashflowExpense,
     RealCashflowMonth,
     RealCashflowMonthDetail,
+    RealCashflowPace,
     RealCashflowPacePoint,
     RealCashflowRecent,
     RealCashflowSafetyNet,
@@ -306,15 +307,6 @@ def real_cashflow_current(
     )
 
     past = [p for p in recent if reading.months[p].count]
-    curves = [_cumulated(reading.daily[p], calendar.monthrange(int(p[:4]), int(p[5:]))[1]) for p in past]
-
-    def median_at(day: int) -> Decimal | None:
-        if not curves:
-            return None
-        return Decimal(median(curve[min(day, len(curve)) - 1] for curve in curves))
-
-    cumulated = _cumulated(reading.daily[period], length)
-    spent_to_date = cumulated[today.day - 1]
     # Running ones only: an account not synced since may have paid a due date
     # unseen, so nothing is expected of its recurring payments.
     active = active_counted(
@@ -328,31 +320,59 @@ def real_cashflow_current(
         [(stored, item) for stored, item in active if stored.kind is CashflowType.INCOME],
         reading.pending_credits, reading.currency, today, _last_day(period),
     )
-    median_to_date = median_at(today.day)
-    median_month = Decimal(median(curve[-1] for curve in curves)) if curves else None
+    pace = _pace(reading.daily, [*past, period], today)
+    without_recurring = _pace(
+        {
+            p: {day: amount - reading.daily_recurring[p].get(day, Decimal("0")) for day, amount in reading.daily[p].items()}
+            for p in [*past, period]
+        },
+        [*past, period], today,
+    )
     return RealCashflowCurrent(
         period=period,
         currency=reading.currency,
         day=today.day,
-        spent_to_date=spent_to_date,
+        **pace.model_dump(),
         pending_to_date=sum(reading.pending[period].values(), Decimal("0")),
+        open_amount=reading.open_amount(period),
+        without_recurring=without_recurring,
+        upcoming=upcoming,
+        upcoming_amount=sum((due.amount for due in upcoming), Decimal("0")),
+        upcoming_income=upcoming_income,
+        upcoming_income_amount=sum((due.amount for due in upcoming_income), Decimal("0")),
+    )
+
+
+def _pace(daily: dict[str, dict[int, Decimal]], periods: list[str], today: date) -> RealCashflowPace:
+    """The month in progress — the last of `periods` — against the median of
+    the ones before it, day by day, from the expenses of each day."""
+    *past, period = periods
+    length = calendar.monthrange(today.year, today.month)[1]
+    curves = [_cumulated(daily[p], calendar.monthrange(int(p[:4]), int(p[5:]))[1]) for p in past]
+
+    def median_at(day: int) -> Decimal | None:
+        if not curves:
+            return None
+        return Decimal(median(curve[min(day, len(curve)) - 1] for curve in curves))
+
+    cumulated = _cumulated(daily[period], length)
+    spent_to_date = cumulated[today.day - 1]
+    median_to_date = median_at(today.day)
+    median_month = Decimal(median(curve[-1] for curve in curves)) if curves else None
+    return RealCashflowPace(
+        spent_to_date=spent_to_date,
         median_to_date=median_to_date,
         median_month=median_month,
         projection=(
             spent_to_date + max(Decimal("0"), median_month - median_to_date)
             if median_month is not None and median_to_date is not None else None
         ),
-        open_amount=reading.open_amount(period),
         curve=[
             RealCashflowPacePoint(
                 day=day, spent=cumulated[day - 1] if day <= today.day else None, median=median_at(day),
             )
             for day in range(1, length + 1)
         ],
-        upcoming=upcoming,
-        upcoming_amount=sum((due.amount for due in upcoming), Decimal("0")),
-        upcoming_income=upcoming_income,
-        upcoming_income_amount=sum((due.amount for due in upcoming_income), Decimal("0")),
     )
 
 
@@ -417,6 +437,10 @@ class _Reading:
     # Expenses by period and day of the month, when asked for.
     daily: dict[str, dict[int, Decimal]]
     pending: dict[str, dict[int, Decimal]]
+    # The part of `daily` the counted recurring payments make (R57).
+    daily_recurring: dict[str, dict[int, Decimal]] = field(
+        default_factory=lambda: defaultdict(lambda: defaultdict(Decimal))
+    )
     # (account, day, amount) of the pending debits and credits read.
     pending_debits: list[tuple[str, date, Decimal]] = field(default_factory=list)
     pending_credits: list[tuple[str, date, Decimal]] = field(default_factory=list)
@@ -548,8 +572,11 @@ def _read(
         if not counted_leg(movement.is_credit, movement.account_bidx in filing.savings, kind, paired):
             continue
         signed = signed_amount(movement.amount, movement.is_credit, kind)
+        stored = reading.patterns.counted_recurring(movement.row.uuid)
         if daily and kind is CashflowType.EXPENSE and movement.day is not None:
             reading.daily[movement.period][movement.day.day] += signed
+            if stored is not None and stored.kind is kind:
+                reading.daily_recurring[movement.period][movement.day.day] += signed
             if not movement.is_final:
                 reading.pending[movement.period][movement.day.day] += signed
         if not movement.is_final:
@@ -560,7 +587,6 @@ def _read(
         tally = reading.months[movement.period]
         tally.totals[_FIELD_OF[kind]] += signed
         tally.count += 1
-        stored = reading.patterns.counted_recurring(movement.row.uuid)
         if stored is not None and kind is stored.kind:
             income = kind is CashflowType.INCOME
             tally.totals["recurring_income" if income else "recurring"] += signed

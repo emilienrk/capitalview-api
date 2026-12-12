@@ -580,6 +580,12 @@ def _current_cashflow(current) -> dict:
         "usual_by_this_day": _money(current.median_to_date),
         "usual_whole_month": _money(current.median_month),
         "projected_month": _money(current.projection),
+        "without_recurring": None if current.without_recurring is None else {
+            "spent_so_far": _money(current.without_recurring.spent_to_date),
+            "usual_by_this_day": _money(current.without_recurring.median_to_date),
+            "usual_whole_month": _money(current.without_recurring.median_month),
+            "projected_month": _money(current.without_recurring.projection),
+        },
         "upcoming_payments": [{"name": u.name, "date": u.date, "amount": _money(u.amount)} for u in current.upcoming],
         "upcoming_payments_total": _money(current.upcoming_amount),
         "upcoming_income": [
@@ -880,7 +886,7 @@ def register_tools(mcp) -> None:
             "`by_year` pour la tendance d'une année sur l'autre) ; 'YYYY' = une année civile ; "
             "'YYYY-MM' = un mois complet, avec ses plus grosses dépenses et ses récurrents ; "
             "'current' = le mois en cours comparé aux mois habituels au même jour, avec les "
-            "prélèvements encore attendus. `months` est un tableau (`columns` + `rows`). Relayer "
+            "prélèvements encore attendus, et la même lecture hors récurrents (`without_recurring`). `months` est un tableau (`columns` + `rows`). Relayer "
             "`caveats` quand il n'est pas vide."
         ),
     )

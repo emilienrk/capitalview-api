@@ -738,3 +738,25 @@ def test_a_no_leaves_the_transfer_in_its_recurring(session: Session, master_key:
     [stored] = _recurring(session, master_key)
     [tx] = _month_items(session, master_key, "2026-02")
     assert (len(stored.members), tx.type_source, tx.flow_question) == (4, TypeSource.RECURRING, None)
+
+
+def test_the_month_without_recurring_leaves_them_out_of_this_month_and_the_median_alike(
+    session: Session, master_key: str,
+):
+    today = date(2026, 4, 9)
+    _ops(
+        session, master_key,
+        *_months(CURRENT, "2025-08", 9, 5, "60.00", EDF),
+        (CURRENT, "2026-03-03", "40.00", "DBIT", "CARTE BOULANGERIE DU COIN"),
+        (CURRENT, "2026-04-03", "25.00", "DBIT", "CARTE LIBRAIRIE DES HALLES"),
+    )
+    _synced(session, master_key, CURRENT, today)
+    _confirm_all(session, master_key)
+
+    current = real_cashflow_current(session, USER, master_key, today=today)
+    assert current.spent_to_date == Decimal("85.00")
+    variable = current.without_recurring
+    assert variable.spent_to_date == Decimal("25.00")
+    # The median months lose their electricity bill too: only March's bakery is left.
+    assert variable.median_month == Decimal("0")
+    assert [point.spent for point in variable.curve[:5]] == [Decimal("0"), Decimal("0"), *[Decimal("25.00")] * 3]

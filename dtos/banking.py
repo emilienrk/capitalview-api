@@ -1282,21 +1282,28 @@ class RealCashflowPacePoint(BaseModel):
     median: Decimal | None
 
 
-class RealCashflowCurrent(BaseModel):
+class RealCashflowPace(BaseModel):
+    """The month in progress against the median month, day by day."""
+    # Pending card payments included: they are spent already.
+    spent_to_date: Decimal
+    # Over the last twelve completed months carrying operations; None without any.
+    median_to_date: Decimal | None
+    median_month: Decimal | None
+    projection: Decimal | None
+    curve: list[RealCashflowPacePoint]
+
+
+class RealCashflowCurrent(RealCashflowPace):
     """GET /banking/real-cashflow/current — the month in progress against the
     months before it, day by day."""
     period: str
     currency: str
     day: int
-    # Pending card payments included: they are spent already.
-    spent_to_date: Decimal
     pending_to_date: Decimal
-    # Over the last twelve completed months carrying operations; None without any.
-    median_to_date: Decimal | None
-    median_month: Decimal | None
-    projection: Decimal | None
     open_amount: Decimal
-    curve: list[RealCashflowPacePoint]
+    # The same reading with the counted recurring payments left out, this
+    # month and the median ones alike (docs/bank-sorting.md, R57).
+    without_recurring: RealCashflowPace | None = None
     upcoming: list[RealCashflowUpcoming] = []
     upcoming_amount: Decimal = Decimal("0")
     # The income still expected this month, apart: it moves no spending.

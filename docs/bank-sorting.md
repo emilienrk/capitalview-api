@@ -411,6 +411,13 @@ catégorie, outil MCP (`recurring.FIXED_STATUSES`). Seules les **échéances att
 pas : une échéance a pu passer sans être vue. Décidé le 02/11 ; avant, le Réel le comptait pour 0 € tandis que
 l'onglet le gardait.
 
+**R57. Les dépenses du mois se lisent aussi hors récurrents.** La courbe du mois en cours (`real_cashflow_current`)
+porte une seconde lecture, `without_recurring` : les mêmes dépenses, moins celles d'un récurrent compté (celles que
+la ligne « récurrentes » du Réel totalise, `counted_recurring`). Le mois médian perd ses récurrents de la même façon,
+jour par jour : comparer un mois sans loyer à des mois avec n'aurait pas de sens. Écart, fin de mois estimée et mois
+médian suivent. Les échéances à venir et la part en attente ne sont pas affichées dans cette lecture : elles ne sont
+pas séparées. Le choix se fait par la roue crantée de la carte, et vaut partout où la courbe est dessinée.
+
 ### Invariants techniques
 
 **R51. Une seule lecture par opération.** Toute vue — liste du mois, À trier, Réel, Explorer, récurrents, aperçu de
@@ -516,6 +523,7 @@ seuil (R21) n'y est jamais posé. Rien n'est détecté au libellé : c'est l'uti
 | Récurrents | « Hors du total » ; « Ce n'est pas récurrent » ; « alimenté hors de mes banques » (placements) |
 | Récurrent fusionné (R47) | menu « Fusionner avec… », chaque option « <nom> · <période> » (« depuis mai 2026 », « nov. 2022 – mars 2023 ») ; « Fusion de N revenus » (« paiements ») ; une ligne par partie, pastille de sa couleur dans le graphique et devant ses opérations, « <nom> <période> <montant> » ; bouton « Défaire » sauf sur la partie qui reste |
 | Curseur | « Dépenses à vérifier à partir de <montant> » |
+| Dépenses du mois, roue crantée (R57) | « Hors récurrents » ; « <montant> dépensés au <jour>, hors récurrents » |
 | Saisie sur un compte Espèces (R56) | entrée : champ « Ce que c'est » (« Retrait d'un de mes comptes », « Entrée », « Remboursement », « Reprise d'épargne », « Reprise d'investissement », « Non compté »), puis « Opération en face » (« <compte> · <jour> · <libellé> », « Aucune de celles-ci ») ou, sans rien en face, « Aucune sortie de ce montant à ces dates : l'entrée sera comptée en Non compté, et la paire vous sera proposée dans À trier dès que votre banque aura remonté le retrait. » ; sortie : « Déposé sur un de mes comptes ? » (« Non, dépensé », « <compte> · <jour> · <libellé> », « Oui, pas encore arrivé sur mon compte » et alors « La sortie ne comptera nulle part en attendant : la paire vous sera proposée dans À trier dès que votre banque aura remonté le dépôt. ») ; type d'opération « Comptage », champ « Montant compté », ligne « Vos opérations donnent X : une dépense en espèces de Y sera ajoutée. » / « une entrée de Y sera ajoutée, en Non compté. » et, dans ce second cas, « Un retrait oublié ? Liez-le d'abord depuis l'opération de votre compte (« Lier », puis « Retiré en espèces »), puis recomptez : sinon il comptera deux fois en dépense. » (docs/bank-ledger.md, L13) ; libellé facultatif, par défaut « Dépense en espèces », « Dépôt », « Retrait », « Entrée non comptée », « Écart de comptage »… (L10) |
 | Fenêtre « Lier », face à un compte Espèces (R56) | sur une sortie, encadré « Retiré en espèces ? » ; « L'entrée en face est ajoutée à votre compte Espèces et liée à ce retrait : la dépense comptera quand l'argent sortira du porte-monnaie. » ; bouton « Retiré en espèces », ou « Sur <compte> » par compte Espèces quand il y en a plusieurs. Sur une entrée, « Déposé depuis mes espèces ? » ; « La sortie en face est ajoutée à votre compte Espèces et liée à ce dépôt : ni dépense ni entrée. » ; bouton « Déposé depuis mes espèces », ou « Depuis <compte> » |
 | Libellé séparé | bouton « Séparer » dans la liste « Choisir parmi les N opérations de ce libellé » ; dans la fenêtre du type, « Ce libellé couvre des opérations sans rapport ? Séparer » ; fenêtre « Séparer ce libellé » ; « Libellé séparé : chaque opération pose sa question seule. » (Annuler) ; mention « Libellé séparé » ; « Regrouper » (onglet Règles) |
@@ -743,6 +751,11 @@ Les décisions et mesures, dans l'ordre. Une règle citée (R…) est celle d'au
   650 € répartis 250 + 400 ; le total des revenus ne bouge pas. Tout défait, les listes reviennent identiques.
 - Écarté : proposer de soi-même la fusion de deux séries du même émetteur qui se suivent. Reporté par Emilien : du
   code en plus pour un geste qu'il fait à la main.
+- Les dépenses du mois se lisent hors récurrents (R57), demandé par Emilien : « voir les vraies dépenses du mois sans
+  compter le loyer ». Mesuré sur le dump de prod du 22/11 : le mois médian passe de 1 624,59 € à 1 078,60 €. Au 12,
+  le médian à date passe de 1 001,65 € à 460,13 € : 542 € des 546 € de récurrents sont partis avant le 12, le loyer en
+  tête, d'où la marche de début de mois que la lecture sans récurrents efface. Au 22, novembre : 4 647,23 € dépensés,
+  3 962,85 € hors récurrents.
 
 ### État des points
 
