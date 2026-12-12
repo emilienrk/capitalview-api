@@ -66,7 +66,7 @@ from services.encryption import decrypt_data, encrypt_data, hash_index
 RECURRING_MIN_OCCURRENCES = 3
 
 # Bumped whenever what is derived changes, so every stored set is rebuilt.
-_VERSION = "42"
+_VERSION = "43"
 
 
 class FlowCarrier(NamedTuple):
@@ -93,6 +93,8 @@ class RecurringMember(NamedTuple):
     typed: bool
     # Kept for a refund only, which the recurring payment shows by its label.
     label: str | None = None
+    # In a merge, the decision it came with; None for one the user attached by hand.
+    part: str | None = None
 
 
 @dataclass
@@ -137,6 +139,8 @@ class StoredRecurring:
     # (type, rule id) when a rule types its latest payment as something else:
     # the next ones will be too, so it no longer counts as fixed.
     retyped: tuple[str, str] | None = None
+    # Merged from several decisions: (decision, name) of each, the earliest first.
+    parts: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def kind(self) -> CashflowType:
@@ -153,7 +157,7 @@ class StoredRecurring:
             "state": self.state,
             "cadence": self.cadence, "variable": self.variable, "currency": self.currency,
             "members": [
-                [m.uuid, m.role, m.day.isoformat(), str(m.amount), m.is_credit, m.typed, m.label]
+                [m.uuid, m.role, m.day.isoformat(), str(m.amount), m.is_credit, m.typed, m.label, m.part]
                 for m in self.members
             ],
             "levels": [[a.isoformat(), b.isoformat(), str(amount), count] for a, b, amount, count in self.levels],
@@ -165,6 +169,7 @@ class StoredRecurring:
             "nature": self.nature,
             "ended_on": self.ended_on.isoformat() if self.ended_on else None,
             "retyped": list(self.retyped) if self.retyped else None,
+            "parts": [list(part) for part in self.parts],
         }
 
     @classmethod
@@ -174,8 +179,8 @@ class StoredRecurring:
             cadence=content["cadence"], variable=content["variable"],
             currency=content["currency"],
             members=[
-                RecurringMember(uuid, role, date.fromisoformat(day), Decimal(amount), is_credit, typed, label)
-                for uuid, role, day, amount, is_credit, typed, label in content["members"]
+                RecurringMember(uuid, role, date.fromisoformat(day), Decimal(amount), is_credit, typed, label, part)
+                for uuid, role, day, amount, is_credit, typed, label, part in content["members"]
             ],
             levels=[
                 (date.fromisoformat(a), date.fromisoformat(b), Decimal(amount), count)
@@ -191,6 +196,7 @@ class StoredRecurring:
             nature=content["nature"],
             ended_on=date.fromisoformat(content["ended_on"]) if content["ended_on"] else None,
             retyped=tuple(content["retyped"]) if content["retyped"] else None,
+            parts=[tuple(part) for part in content["parts"]],
         )
 
 

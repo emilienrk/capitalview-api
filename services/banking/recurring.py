@@ -25,6 +25,7 @@ from dtos.banking import (
     BankRecurringEpisode,
     BankRecurringItem,
     BankRecurringMonth,
+    BankRecurringPart,
     BankRecurringPriceChange,
     BankRecurringRefund,
     BankRecurringRefunds,
@@ -65,6 +66,8 @@ from services.banking.recurring_decisions import (
     Identity,
     delete_decision,
     get_decision,
+    group_roots,
+    load_decisions,
     save_decision,
 )
 from services.banking.recurring_series import annual_estimate, occurrence_count
@@ -74,6 +77,7 @@ from services.banking.transfer_patterns import (
     PAID_ROLES,
     REFUND,
     REGULAR,
+    RecurringMember,
     StoredRecurring,
     TransferPatterns,
 )
@@ -98,6 +102,10 @@ class NatureMismatchError(ValueError):
 
 class DirectionMismatchError(ValueError):
     """A payment and an income are never one recurring."""
+
+
+class NotMergedError(ValueError):
+    """The decision was merged into no other: there is nothing to undo."""
 
 
 # ---------------------------------------------------------------------------
@@ -202,8 +210,13 @@ class _Reader:
         refunds = [member for member in stored.members if member.role == REFUND]
         paid = [member for member in stored.members if member.role in PAID_ROLES]
         by_month: dict[str, Decimal] = defaultdict(Decimal)
+        by_part: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+        root = stored.decision
         for member in paid:
-            by_month[member.day.strftime("%Y-%m")] += member.amount
+            month = member.day.strftime("%Y-%m")
+            by_month[month] += member.amount
+            if stored.parts:
+                by_part[month][member.part or root] += member.amount
         due = [member for member in stored.members if member.role in (REGULAR, CANCELLED)]
         starts = [
             self.patterns.coverage[self.bidx[account]][0] for account in stored.accounts
@@ -227,7 +240,10 @@ class _Reader:
             annual_estimate=annual.quantize(_CENT),
             paid_last_12_months=sum((m.amount for m in paid if m.day > year_ago), Decimal("0")),
             paid_total=sum((m.amount for m in paid), Decimal("0")),
-            paid_by_month=[BankRecurringMonth(month=month, amount=total) for month, total in sorted(by_month.items())],
+            paid_by_month=[
+                BankRecurringMonth(month=month, amount=total, by_part=dict(by_part.get(month, {})))
+                for month, total in sorted(by_month.items())
+            ],
             first_date=stored.first,
             since_at_least=bool(starts) and (stored.first - min(starts)).days < cadence.nominal,
             last_date=stored.last,
@@ -253,7 +269,25 @@ class _Reader:
                 BankRecurringRetyped(type=CashflowType(stored.retyped[0]), rule_id=stored.retyped[1])
                 if stored.retyped else None
             ),
+            parts=_parts(stored, paid),
         )
+
+
+def _parts(stored: StoredRecurring, paid: list[RecurringMember]) -> list[BankRecurringPart]:
+    """A merge's parts, each with the operations it came with: one attached by
+    hand goes with the root."""
+    parts = []
+    for part_id, name in stored.parts:
+        own = [m for m in paid if (m.part or stored.decision) == part_id]
+        if not own:
+            continue
+        parts.append(BankRecurringPart(
+            id=part_id, name=name, is_root=part_id == stored.decision,
+            first_date=min(m.day for m in own), last_date=max(m.day for m in own),
+            paid_total=sum((m.amount for m in own), Decimal("0")),
+            transaction_ids=[m.uuid for m in sorted(own, key=lambda m: m.day)],
+        ))
+    return parts if len(parts) > 1 else []
 
 
 def recurring_operations(
@@ -403,10 +437,14 @@ def merge(
 ) -> BankRecurringItem | None:
     """One recurring of two: a contract that changed hands (Orange then
     Bouygues), an allowance that moved with the user (one CAF then another), a
-    series the detection cut. The other's decision goes, what the user set on
-    it filling what this one leaves unset: merged from either side, a name
-    given stays."""
-    _, decision = get_decision(session, user_uuid, master_key, decision_id)
+    series the detection cut. The other's decisions join this one's group
+    unchanged, so the merge can be undone (`unmerge`); what the user set on
+    them fills what this one leaves unset: merged from either side, a name
+    given stays. A series never decided gets a decision of its own to join."""
+    get_decision(session, user_uuid, master_key, decision_id)
+    decisions = load_decisions(session, user_uuid, master_key)
+    roots = group_roots(decisions)
+    root = next(d for d in decisions if d.uuid == roots[decision_id])
     if other_id is None:
         accounts = _user_accounts(session, user_uuid, master_key)
         _readable_row(session, accounts, other_transaction_id)
@@ -414,30 +452,47 @@ def merge(
         if found is None:
             raise NoRecurringError(other_transaction_id)
         other_recurring = found[0]
-        if other_recurring.direction != decision.identity.direction:
+        if other_recurring.direction != root.identity.direction:
             raise DirectionMismatchError(other_transaction_id)
         if other_recurring.decision is None:
-            decision.anchors = decision.anchors | _occurrences(other_recurring, master_key)
-        else:
-            other_id = other_recurring.decision
-    if other_id is not None and other_id != decision.uuid:
-        _, other = get_decision(session, user_uuid, master_key, other_id)
-        if other.identity.direction != decision.identity.direction:
-            raise DirectionMismatchError(other_id)
-        decision.anchors = decision.anchors | other.anchors
-        decision.includes = decision.includes | other.includes
-        decision.excludes = (decision.excludes | other.excludes) - decision.includes
-        # Not its end date: that of a recurring the other carries on says nothing of the merged one.
-        decision.name = decision.name or other.name
-        decision.nature = decision.nature or other.nature
-        decision.cadence = decision.cadence or other.cadence
-        delete_decision(session, user_uuid, master_key, other_id)
-    save_decision(session, user_uuid, master_key, decision)
-    return _read_back(session, user_uuid, master_key, decision.uuid)
+            joining = _decided(session, user_uuid, master_key, other_recurring)
+            joining.merged_into = root.uuid
+            save_decision(session, user_uuid, master_key, joining)
+            return _read_back(session, user_uuid, master_key, root.uuid)
+        other_id = other_recurring.decision
+    _, other = get_decision(session, user_uuid, master_key, other_id)
+    if other.identity.direction != root.identity.direction:
+        raise DirectionMismatchError(other_id)
+    other_root = roots[other.uuid]
+    if other_root != root.uuid:
+        # Every part points at the root itself: each is undone alone.
+        for decision in decisions:
+            if roots[decision.uuid] == other_root:
+                decision.merged_into = root.uuid
+                save_decision(session, user_uuid, master_key, decision)
+    return _read_back(session, user_uuid, master_key, root.uuid)
+
+
+def unmerge(session: Session, user_uuid: str, master_key: str, part_id: str) -> BankRecurringItem | None:
+    """Undo a merge: the part is its own recurring again, as it was decided,
+    and the merged one is read back without it."""
+    _, part = get_decision(session, user_uuid, master_key, part_id)
+    if part.merged_into is None:
+        raise NotMergedError(part_id)
+    root = group_roots(load_decisions(session, user_uuid, master_key))[part_id]
+    part.merged_into = None
+    save_decision(session, user_uuid, master_key, part)
+    return _read_back(session, user_uuid, master_key, root)
 
 
 def forget(session: Session, user_uuid: str, master_key: str, decision_id: str) -> None:
-    """Drop a decision: its series is found and asked about again."""
+    """Drop a decision, and those merged into it: its series are found and
+    asked about again."""
+    get_decision(session, user_uuid, master_key, decision_id)
+    roots = group_roots(load_decisions(session, user_uuid, master_key))
+    for uuid, root in roots.items():
+        if root == roots[decision_id] and uuid != decision_id:
+            delete_decision(session, user_uuid, master_key, uuid)
     delete_decision(session, user_uuid, master_key, decision_id)
 
 
@@ -459,7 +514,12 @@ def _decided(session: Session, user_uuid: str, master_key: str, stored: StoredRe
 
 
 def _occurrences(stored: StoredRecurring, master_key: str) -> frozenset[str]:
-    return frozenset(hash_index(m.uuid, master_key) for m in stored.members if m.role != REFUND)
+    """Its operations, to anchor its decision: in a merge, those its root came
+    with alone, or undoing the merge would leave the root holding the others."""
+    return frozenset(
+        hash_index(m.uuid, master_key) for m in stored.members
+        if m.role != REFUND and m.part in (None, stored.decision)
+    )
 
 
 def _read_back(session: Session, user_uuid: str, master_key: str, decision_id: str) -> BankRecurringItem | None:

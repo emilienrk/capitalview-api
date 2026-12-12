@@ -975,6 +975,21 @@ class BankRecurringMonth(BaseModel):
     # YYYY-MM
     month: str
     amount: Decimal
+    # A merge's: what each of its parts paid that month, by part id.
+    by_part: dict[str, Decimal] = {}
+
+
+class BankRecurringPart(BaseModel):
+    """One of the recurring payments a merge made one of: undone, it is listed
+    on its own again. `id` is its decision's."""
+    id: str
+    name: str
+    # The merged decision's own part: the one a merge is undone from, never undone itself.
+    is_root: bool
+    first_date: date
+    last_date: date
+    paid_total: Decimal
+    transaction_ids: list[str]
 
 
 class BankRecurringRename(BaseModel):
@@ -1043,6 +1058,8 @@ class BankRecurringItem(BaseModel):
     refunds: BankRecurringRefunds
     ended_on: date | None = None
     retyped: BankRecurringRetyped | None = None
+    # Merged from several: each, the earliest first. Empty otherwise.
+    parts: list[BankRecurringPart] = []
 
 
 class BankRecurringResponse(BaseModel):

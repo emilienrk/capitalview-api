@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Collection
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
@@ -75,6 +75,7 @@ class Decision:
     cadence: str | None = None
     nature: str | None = None
     ended_on: date | None = None
+    merged_into: str | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
@@ -84,6 +85,48 @@ def kind_of(decision: Decision) -> CashflowType:
     if decision.identity.direction == RecurringDirection.INCOME.value:
         return CashflowType.INCOME
     return CashflowType.EXPENSE
+
+
+def group_roots(decisions: list[Decision]) -> dict[str, str]:
+    """Each decision's group: the decision it was merged into, itself when it
+    was merged into none, or into one since deleted."""
+    by_uuid = {decision.uuid: decision for decision in decisions}
+    roots: dict[str, str] = {}
+    for decision in decisions:
+        current, seen = decision, {decision.uuid}
+        while current.merged_into in by_uuid and current.merged_into not in seen:
+            current = by_uuid[current.merged_into]
+            seen.add(current.uuid)
+        roots[decision.uuid] = current.uuid
+    return roots
+
+
+def merged_view(decisions: list[Decision], roots: dict[str, str]) -> dict[str, Decision]:
+    """One decision per group, as its merged recurring reads it: the root's
+    word first, the parts filling what it leaves unset. An operation the root
+    attached or detached stays so whatever a part said of it."""
+    groups: dict[str, list[Decision]] = {}
+    for decision in decisions:
+        groups.setdefault(roots[decision.uuid], []).append(decision)
+    view: dict[str, Decision] = {}
+    for root_id, members in groups.items():
+        root = next(decision for decision in members if decision.uuid == root_id)
+        parts = [decision for decision in members if decision.uuid != root_id]
+        if not parts:
+            view[root_id] = root
+            continue
+        includes = (frozenset().union(*(part.includes for part in parts)) - root.excludes) | root.includes
+        excludes = (frozenset().union(*(part.excludes for part in parts)) | root.excludes) - includes
+        view[root_id] = replace(
+            root,
+            anchors=root.anchors.union(*(part.anchors for part in parts)),
+            includes=includes,
+            excludes=excludes,
+            name=root.name or next((part.name for part in parts if part.name), None),
+            cadence=root.cadence or next((part.cadence for part in parts if part.cadence), None),
+            nature=root.nature or next((part.nature for part in parts if part.nature), None),
+        )
+    return view
 
 
 def load_decisions(session: Session, user_uuid: str, master_key: str) -> list[Decision]:
@@ -122,6 +165,7 @@ def save_decision(session: Session, user_uuid: str, master_key: str, decision: D
     row.cadence_enc = encrypt_data(decision.cadence, master_key) if decision.cadence else None
     row.nature_enc = encrypt_data(decision.nature, master_key) if decision.nature else None
     row.ended_on_enc = encrypt_data(decision.ended_on.isoformat(), master_key) if decision.ended_on else None
+    row.merged_into_enc = encrypt_data(decision.merged_into, master_key) if decision.merged_into else None
     row.updated_at = now
     session.add(row)
     session.commit()
@@ -192,6 +236,7 @@ def export_decisions(session: Session, user_bidx: str, master_key: str) -> list[
             "bank_account_ids": list(decision.identity.accounts),
             "amount": str(decision.identity.amount),
             "ended_on": decision.ended_on,
+            "merged_into": decision.merged_into,
             "created_at": decision.created_at,
             "updated_at": decision.updated_at,
         })
@@ -210,6 +255,7 @@ def _decision(row: BankRecurringSeries, master_key: str) -> Decision:
         cadence=decrypt_data(row.cadence_enc, master_key) if row.cadence_enc else None,
         nature=decrypt_data(row.nature_enc, master_key) if row.nature_enc else None,
         ended_on=date.fromisoformat(decrypt_data(row.ended_on_enc, master_key)) if row.ended_on_enc else None,
+        merged_into=decrypt_data(row.merged_into_enc, master_key) if row.merged_into_enc else None,
         created_at=row.created_at,
         updated_at=row.updated_at,
     )

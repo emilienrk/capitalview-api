@@ -39,7 +39,7 @@ from services.banking.merchants import (
     same_merchant,
 )
 from services.banking.recurrence import CADENCE, RecurrenceOp, Series
-from services.banking.recurring_decisions import CONFIRMED, REFUSED, Decision, kind_of
+from services.banking.recurring_decisions import CONFIRMED, REFUSED, Decision, group_roots, kind_of, merged_view
 from services.banking.transfer_patterns import (
     CANCELLED,
     EXTRA,
@@ -100,6 +100,10 @@ class _Held:
     manual: list[RecurrenceOp] = field(default_factory=list)
     # What its decision detached: never a member, not even a refund.
     excluded: set[str] = field(default_factory=set)
+    # Merged from several decisions: the one each operation came with, and
+    # each of those with its name, the earliest first.
+    parts: dict[str, str] = field(default_factory=dict)
+    part_names: list[tuple[str, str]] = field(default_factory=list)
 
 
 def derive(
@@ -123,12 +127,22 @@ def derive(
 
     held = _held(debit_ops, CashflowType.EXPENSE) + _held(credit_ops, CashflowType.INCOME)
     refs = {hash_index(m.uuid, master_key): m.uuid for m in debits + credits}
-    covered = {decision.uuid: {refs[ref] for ref in decision.anchors | decision.includes if ref in refs} for decision in decisions}
-    _attach_by_anchors(held, decisions, covered)
-    _attach_by_identity(held, decisions, keys, by_uuid, idf, account_uuids)
-    held += _seeds(held, decisions, covered, ops, by_uuid, {CashflowType.EXPENSE: debit_ops, CashflowType.INCOME: credit_ops})
-    grouped = _merged(held)
-    _corrections(grouped, decisions, ops, by_uuid, refs)
+    roots = group_roots(decisions)
+    view = merged_view(decisions, roots)
+
+    def covering(decision: Decision) -> set[str]:
+        return {refs[ref] for ref in decision.anchors | decision.includes if ref in refs}
+
+    # Each part of a merge finds its own series, by its own operations; the
+    # group then reads as one decision, its root's.
+    _attach_by_anchors(held, decisions, {d.uuid: covering(d) for d in decisions}, view, roots)
+    _attach_by_identity(held, decisions, keys, by_uuid, idf, account_uuids, roots)
+    held += _seeds(
+        held, list(view.values()), {d.uuid: covering(d) for d in view.values()}, ops, by_uuid, roots,
+        {CashflowType.EXPENSE: debit_ops, CashflowType.INCOME: credit_ops},
+    )
+    grouped = _merged(held, roots, view, by_uuid)
+    _corrections(grouped, list(view.values()), ops, by_uuid, refs)
 
     derived = Derived()
     # A credit an income holds is no refund of a payment, unless the user said
@@ -192,7 +206,10 @@ def _op(m: Movement, merchant: int) -> RecurrenceOp:
     )
 
 
-def _attach_by_anchors(held: list[_Held], decisions: list[Decision], covered: dict[str, set[str]]) -> None:
+def _attach_by_anchors(
+    held: list[_Held], decisions: list[Decision], covered: dict[str, set[str]],
+    view: dict[str, Decision], roots: dict[str, str],
+) -> None:
     """Each series takes the decision sharing the most of its operations, the
     latest on a tie — unless the user set that decision's cadence and the
     series runs at another: an operation marked as a yearly charge is not the
@@ -203,7 +220,8 @@ def _attach_by_anchors(held: list[_Held], decisions: list[Decision], covered: di
         for order, decision in enumerate(decisions):
             if kind_of(decision) is not entry.series.kind:
                 continue
-            forced = CADENCE.get(decision.cadence) if decision.cadence else None
+            cadence = view[roots[decision.uuid]].cadence
+            forced = CADENCE.get(cadence) if cadence else None
             if forced is not None and not recurrence.compatible(forced, entry.series.cadence):
                 continue
             shared = len(ids & covered[decision.uuid])
@@ -218,13 +236,15 @@ def _attach_by_identity(
     by_uuid: dict[str, Movement],
     idf: Idf,
     account_uuids: dict[str, str],
+    roots: dict[str, str],
 ) -> None:
     """A decision none of whose operations is found any more — its account
     imported again — takes the series of the same merchant, on one of its
-    accounts, at a compatible cadence and a nearby amount."""
-    attached = {entry.decision.uuid for entry in held if entry.decision}
+    accounts, at a compatible cadence and a nearby amount. Not a part of a
+    merge whose group holds a series already."""
+    attached = {roots[entry.decision.uuid] for entry in held if entry.decision}
     for decision in decisions:
-        if decision.uuid in attached:
+        if roots[decision.uuid] in attached:
             continue
         identity = decision.identity
         cadence = CADENCE.get(identity.cadence)
@@ -251,12 +271,13 @@ def _seeds(
     covered: dict[str, set[str]],
     ops: dict[int, RecurrenceOp],
     by_uuid: dict[str, Movement],
+    roots: dict[str, str],
     sides: dict[CashflowType, list[RecurrenceOp]],
 ) -> list[_Held]:
     """A confirmed decision no series carries grows one from its latest
     operation of its direction: an operation marked by hand, or a series the
-    detection no longer finds."""
-    attached = {entry.decision.uuid for entry in held if entry.decision}
+    detection no longer finds. A merge grows one for its whole group."""
+    attached = {roots[entry.decision.uuid] for entry in held if entry.decision}
     in_series = {op.id for entry in held if entry.decision or entry.offered for op in entry.series.regular + entry.series.extras}
     pools = {kind: [op for op in side if op.id not in in_series] for kind, side in sides.items()}
     seeds = []
@@ -281,18 +302,23 @@ def _seeds(
     return seeds
 
 
-def _merged(held: list[_Held]) -> list[_Held]:
-    """One entry per decision, its series merged; undecided series as found."""
-    by_decision: dict[str, list[_Held]] = defaultdict(list)
+def _merged(
+    held: list[_Held], roots: dict[str, str], view: dict[str, Decision], by_uuid: dict[str, Movement],
+) -> list[_Held]:
+    """One entry per group of decisions, its series merged and read as its
+    root; undecided series as found."""
+    by_group: dict[str, list[_Held]] = defaultdict(list)
     kept: list[_Held] = []
     for entry in held:
         if entry.decision is None:
             if entry.offered:
                 kept.append(entry)
         else:
-            by_decision[entry.decision.uuid].append(entry)
-    for entries in by_decision.values():
+            by_group[roots[entry.decision.uuid]].append(entry)
+    for root, entries in by_group.items():
+        merged = _parts(entries, root, by_uuid)
         if len(entries) == 1:
+            entries[0].decision = view[root]
             kept.append(entries[0])
             continue
         latest = max(entries, key=lambda e: (e.series.last.day, e.series.last.id))
@@ -306,8 +332,33 @@ def _merged(held: list[_Held]) -> list[_Held]:
             kind=latest.series.kind,
         )
         series.sort()
-        kept.append(_Held(series, latest.decision, any(e.offered for e in entries)))
+        kept.append(_Held(series, view[root], any(e.offered for e in entries), parts=merged[0], part_names=merged[1]))
     return kept
+
+
+def _parts(
+    entries: list[_Held], root: str, by_uuid: dict[str, Movement],
+) -> tuple[dict[str, str], list[tuple[str, str]]]:
+    """Which decision of a merge each operation came with, and the name each
+    goes by: the one its user gave a merged decision, else its bank's — the
+    root's own name being the whole merge's. Empty for a single decision."""
+    by_decision: dict[str, list[_Held]] = defaultdict(list)
+    for entry in entries:
+        by_decision[entry.decision.uuid].append(entry)
+    if len(by_decision) < 2:
+        return {}, []
+    parts: dict[str, str] = {}
+    named: list[tuple[date, str, str]] = []
+    for uuid, own in by_decision.items():
+        for entry in own:
+            for op in entry.series.regular + entry.series.extras:
+                parts.setdefault(op.id, uuid)
+        latest = max(own, key=lambda e: (e.series.last.day, e.series.last.id))
+        bank_name = _names(latest.series, by_uuid)[0] if latest.series.regular else ""
+        decision = own[0].decision
+        name = (decision.name if uuid != root else None) or bank_name
+        named.append((min(e.series.first.day for e in own), uuid, name))
+    return parts, [(uuid, name) for _, uuid, name in sorted(named)]
 
 
 def _corrections(
@@ -377,10 +428,10 @@ def _stored(
     taken_refunds.update(op.id for op in refunds)
 
     members = [
-        _member(by_uuid[op.id], CANCELLED if op.cancelled else REGULAR, series.kind) for op in series.regular
-    ] + [_member(by_uuid[op.id], EXTRA, series.kind) for op in series.extras] + [
-        _member(by_uuid[op.id], MANUAL, series.kind) for op in own_side
-    ] + [_member(by_uuid[op.id], REFUND, series.kind) for op in refunds]
+        _member(by_uuid[op.id], CANCELLED if op.cancelled else REGULAR, series.kind, entry.parts) for op in series.regular
+    ] + [_member(by_uuid[op.id], EXTRA, series.kind, entry.parts) for op in series.extras] + [
+        _member(by_uuid[op.id], MANUAL, series.kind, entry.parts) for op in own_side
+    ] + [_member(by_uuid[op.id], REFUND, series.kind, entry.parts) for op in refunds]
 
     carrier = recurrence.carrier(series)
     question = state == CANDIDATE and carrier is not None
@@ -409,6 +460,7 @@ def _stored(
         words=list(keys[by_uuid[series.last.id].index]),
         nature=decision.nature if decision else None,
         ended_on=decision.ended_on if decision else None,
+        parts=entry.part_names,
     )
     latest = stored.latest_paid
     typing = by_uuid[latest.uuid] if latest else None
@@ -427,10 +479,10 @@ def _refunding(series: Series, heads: dict[int, set[str]]) -> set[int]:
     return set(series.merchants) | {m for m, first in heads.items() if first & own}
 
 
-def _member(m: Movement, role: str, kind: CashflowType) -> RecurringMember:
+def _member(m: Movement, role: str, kind: CashflowType, parts: dict[str, str]) -> RecurringMember:
     return RecurringMember(
         m.uuid, role, m.day, m.amount, m.is_credit, m.type is kind,
-        m.label if role == REFUND else None,
+        m.label if role == REFUND else None, parts.get(m.uuid),
     )
 
 

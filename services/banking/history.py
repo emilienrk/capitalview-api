@@ -41,7 +41,7 @@ from services.banking.flows import (
     _user_accounts,
     clear_transaction_type,
 )
-from services.banking.recurring_decisions import CONFIRMED, RecurringNotFoundError, load_decisions
+from services.banking.recurring_decisions import CONFIRMED, RecurringNotFoundError, group_roots, load_decisions
 from services.banking.transfer_decisions import TransactionNotFoundError
 from services.encryption import decrypt_data, hash_index
 
@@ -123,7 +123,12 @@ def action_history(session: Session, user_uuid: str, master_key: str) -> list[Ba
             overridden_by_pair=leg is not None and leg.status is not BankTransferStatus.SUGGESTED,
         ))
 
-    for decision in load_decisions(session, user_uuid, master_key):
+    decisions = load_decisions(session, user_uuid, master_key)
+    roots = group_roots(decisions)
+    for decision in decisions:
+        # A merged part is undone from its recurring, not from here.
+        if roots[decision.uuid] != decision.uuid:
+            continue
         items.append(BankHistoryItem(
             kind=BankHistoryKind.RECURRING,
             id=decision.uuid,

@@ -462,6 +462,9 @@ class BankRecurringSeries(SQLModel, table=True):
     cadence_enc: str | None = Field(default=None, sa_column=Column(TEXT))
     nature_enc: str | None = Field(default=None, sa_column=Column(TEXT))
     ended_on_enc: str | None = Field(default=None, sa_column=Column(TEXT))
+    # The decision it was merged into: its series join that one's, and undoing
+    # the merge only clears this.
+    merged_into_enc: str | None = Field(default=None, sa_column=Column(TEXT))
     # Set by the service, to the microsecond: decisions are replayed in order,
     # and the latest one tells the stored patterns that decisions moved.
     created_at: datetime = Field(sa_column=Column(sa.DateTime(timezone=True), nullable=False))

@@ -1147,6 +1147,23 @@ def post_recurring_merge(
         raise HTTPException(status_code=409, detail="Un paiement et un revenu ne se fusionnent pas.")
 
 
+@router.delete("/recurring/{part_id}/merge", response_model=BankRecurringItem | None)
+def delete_recurring_merge(
+    part_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    master_key: Annotated[str, Depends(get_master_key)],
+    session: Session = Depends(get_session),
+):
+    """Undo a merge: this part is its own recurring again. Returns the one it
+    was merged into, as it reads without it."""
+    try:
+        return recurring_service.unmerge(session, current_user.uuid, master_key, part_id)
+    except RecurringNotFoundError:
+        raise HTTPException(status_code=404, detail=_NO_RECURRING)
+    except recurring_service.NotMergedError:
+        raise HTTPException(status_code=409, detail="Ce récurrent n'a été fusionné avec aucun autre.")
+
+
 @router.delete("/recurring/{recurring_id}", status_code=204)
 def delete_recurring(
     recurring_id: str,

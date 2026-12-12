@@ -368,11 +368,23 @@ perdait : un montant rond devait tomber au jour près), aucune nouvelle ; « À 
 confirmé « Frederic Durand », payé par virement, prend comme remboursement le crédit de 345 € du 29/07/2026 venu du
 même nom.*
 
-**R47. Fusionner** fait un récurrent de deux qui se suivent : un contrat repris (Orange puis Bouygues), une série que
-la détection a coupée. Celui depuis lequel on fusionne reste ; l'autre décision part, et ce que l'utilisateur y avait
-mis (nom, nature, cadence) passe à celui qui reste quand il n'en a pas. Sa date de fin ne passe pas. Deux séries
-**simultanées** ne se fusionnent pas utilement : la série fusionnée n'a qu'un montant par échéance, son total reste
-juste mais son mensuel est faux. Pour les regrouper, la nature (`recurring.merge`).
+**R47. Fusionner** fait un récurrent de deux qui se suivent : un contrat repris (Orange puis Bouygues), une allocation
+versée par une autre caisse, une série que la détection a coupée. Celui depuis lequel on fusionne reste, la **racine** ;
+l'autre décision **ne part pas** : elle est rattachée à la racine (`merged_into`) et garde tout ce qu'elle disait. Chaque
+décision retrouve sa propre série par ses opérations, puis le groupe se lit comme une seule décision, celle de la racine
+(`recurring_decisions.merged_view`) : ce que l'utilisateur avait mis sur une partie (nom, nature, cadence) remplit ce que
+la racine laisse vide, une opération que la racine attache ou détache le reste quoi qu'en dise une partie, et la date de
+fin reste celle de la racine. Une série jamais décidée reçoit à la fusion sa décision, confirmée. Fusionner une fusion
+rattache chacune de ses parties directement à la nouvelle racine.
+
+Le récurrent fusionné liste ses **parties**, la plus ancienne d'abord : le nom de chacune (celui que l'utilisateur lui
+avait donné, sinon celui de sa banque, la racine prenant toujours celui de sa banque puisque son nom est celui du tout),
+ses dates, ce qu'elle a versé, ses opérations, et sa part de chaque mois. Une opération attachée à la main va avec la
+racine. **Défaire** une partie efface son rattachement : elle redevient le récurrent qu'elle était, et la racine se lit
+sans elle. Une réponse donnée sur le récurrent fusionné n'ancre la racine que sur ses propres opérations, pour que
+défaire la sépare toujours. Oublier la racine oublie toutes ses parties ; l'historique des réponses ne liste que la
+racine. Deux séries **simultanées** ne se fusionnent pas utilement : la série fusionnée n'a qu'un montant par échéance,
+son total reste juste mais son mensuel est faux. Pour les regrouper, la nature (`recurring.merge`, `recurring.unmerge`).
 
 **R48. Une règle sur un récurrent confirmé.** La règle passe avant le récurrent, opération par opération (R37) :
 classées autrement qu'en dépense (ou en entrée pour un revenu), ses opérations ne comptent déjà plus dans « dont … qui
@@ -716,6 +728,21 @@ Les décisions et mesures, dans l'ordre. Une règle citée (R…) est celle d'au
   aucune paire. Au passage, vérifié qu'une entrée en attente de son retrait (R56) reçoit bien sa paire quand le
   retrait arrive. `_VERSION` passe à 42. Le dump du 08/11 n'a aucun compte Espèces : rien ne change.
 
+### 12 décembre 2026
+
+- La fusion ne supprime plus la décision absorbée (R47). Avant, ses ancres et ses corrections étaient versées dans la
+  racine et elle disparaissait : rien ne disait plus ce qui venait d'où, et rien ne se défaisait. Elle reste, rattachée
+  par `merged_into` (migration `c453830c1771`), et le regroupement se fait à la lecture, comme il se faisait déjà pour
+  les séries qu'une décision fusionnée retrouvait. Le récurrent fusionné expose ses parties et la part de chacune par
+  mois ; « Défaire » rend une partie. Les fusions faites avant restent d'un seul tenant (une seule partie) : Emilien est
+  le seul utilisateur, la reprise des anciennes ne vaut pas son code. `_VERSION` passe à 43.
+- Mesuré sur une copie de la base de dev : les deux listes identiques avant et après (dépenses 682,86 €/mois et
+  13 lignes, revenus 2 350,86 €/mois et 9 lignes). Les trois CAF fusionnées donnent 3 parties (Haute-Savoie 2022–2023,
+  Haute-Savoie 2025, Puy-de-Dôme depuis 2026) ; les deux « M Serge Roukine », 2 parties, septembre et octobre 2025 à
+  650 € répartis 250 + 400 ; le total des revenus ne bouge pas. Tout défait, les listes reviennent identiques.
+- Écarté : proposer de soi-même la fusion de deux séries du même émetteur qui se suivent. Reporté par Emilien : du
+  code en plus pour un geste qu'il fait à la main.
+
 ### État des points
 
 | Point | État |
@@ -739,6 +766,7 @@ Les décisions et mesures, dans l'ordre. Une règle citée (R…) est celle d'au
 | Récurrents sans dictionnaire ni moyen de paiement, une seule règle | fait |
 | Moyen de paiement retiré partout, affichage et filtre compris | fait |
 | Fusion : nom, nature et cadence gardés de part et d'autre (18/10) | poussé (4b45539) |
+| Fusion réversible : décision absorbée gardée, parties listées, « Défaire » (12/12) | fait |
 | Catégories de récurrents par nature, terminés compris, total et mois par mois (18/10) | poussé (6f9ac2d) |
 | Règle qui classe autrement un récurrent confirmé : hors du total, nommée, annoncée avant (19/10) | fait |
 | Dépôt : 2 jours ouvrés au lieu de 3 jours de calendrier (31/10) | fait (6bb28c4) |

@@ -299,6 +299,119 @@ def test_a_merge_keeps_the_name_of_the_one_merged_into(client, session, master_k
     assert _one(client)["name"] == "Forfait mobile"
 
 
+def _phones(session, master_key, bouygues_from: str = "2025-09") -> None:
+    _ops(
+        session, master_key,
+        *_months(CURRENT, "2025-01", 8, 27, "11.99", "PRLV SEPA ORANGE SA"),
+        *_months(CURRENT, bouygues_from, 8, 16, "16.99", "PRLV SEPA BOUYGUES TELECOM"),
+    )
+
+
+def _merged_phones(client, session, master_key, bouygues_from: str = "2025-09") -> tuple[dict, dict]:
+    """Orange merged into Bouygues: (the merged recurring, Orange's decision)."""
+    _phones(session, master_key, bouygues_from)
+    orange, bouygues = sorted(_items(client), key=lambda item: item["first_date"])
+    absorbed = _decide(client, orange["transaction_id"], "confirm", name="Ancien forfait")
+    kept = _decide(client, bouygues["transaction_id"], "confirm")
+    client.post(f"/banking/recurring/{kept['id']}/merge", json={"other_id": absorbed["id"]})
+    return _one(client), absorbed
+
+
+def test_a_merge_lists_each_part_with_what_it_paid(client, session, master_key):
+    # Bouygues starts the month Orange ends: that month holds both.
+    merged, absorbed = _merged_phones(client, session, master_key, bouygues_from="2025-08")
+
+    orange, bouygues = merged["parts"]
+    assert (orange["id"], orange["name"], orange["is_root"]) == (absorbed["id"], "Ancien forfait", False)
+    assert (bouygues["id"], bouygues["name"], bouygues["is_root"]) == (merged["id"], "Bouygues Telecom", True)
+    assert (orange["first_date"], orange["last_date"], len(orange["transaction_ids"])) == ("2025-01-27", "2025-08-27", 8)
+    assert Decimal(orange["paid_total"]) == 8 * Decimal("11.99")
+    august = next(month for month in merged["paid_by_month"] if month["month"] == "2025-08")
+    assert {part: Decimal(amount) for part, amount in august["by_part"].items()} == {
+        absorbed["id"]: Decimal("11.99"), merged["id"]: Decimal("16.99"),
+    }
+    # The merged one keeps the name a part was given when it has none.
+    assert merged["name"] == "Ancien forfait"
+
+
+def test_a_recurring_never_merged_has_no_parts(client, session, master_key):
+    _ops(session, master_key, *_months(CURRENT, "2025-01", 8, 27, "11.99", "PRLV SEPA ORANGE SA"))
+    _decide(client, _one(client)["transaction_id"], "confirm")
+
+    assert _one(client)["parts"] == []
+    assert all(month["by_part"] == {} for month in _one(client)["paid_by_month"])
+
+
+def test_undoing_a_merge_lists_the_part_again_as_it_was(client, session, master_key):
+    merged, absorbed = _merged_phones(client, session, master_key)
+
+    response = client.delete(f"/banking/recurring/{absorbed['id']}/merge")
+
+    assert response.status_code == 200
+    assert (response.json()["id"], response.json()["occurrence_count"], response.json()["parts"]) == (merged["id"], 8, [])
+    orange, bouygues = sorted(_items(client), key=lambda item: item["first_date"])
+    assert (orange["id"], orange["name"], orange["occurrence_count"]) == (absorbed["id"], "Ancien forfait", 8)
+    assert (bouygues["id"], bouygues["name"]) == (merged["id"], "Bouygues Telecom")
+
+
+def test_a_decision_on_a_merge_leaves_it_undoable(client, session, master_key):
+    # Confirming again anchors the root on its own operations, not on the part's.
+    merged, absorbed = _merged_phones(client, session, master_key)
+    _decide(client, merged["transaction_id"], "confirm", name="Forfait mobile")
+
+    client.delete(f"/banking/recurring/{absorbed['id']}/merge")
+
+    orange, bouygues = sorted(_items(client), key=lambda item: item["first_date"])
+    assert (orange["id"], orange["occurrence_count"]) == (absorbed["id"], 8)
+    assert (bouygues["id"], bouygues["name"], bouygues["occurrence_count"]) == (merged["id"], "Forfait mobile", 8)
+
+
+def test_a_series_never_decided_comes_back_confirmed_when_its_merge_is_undone(client, session, master_key):
+    _phones(session, master_key)
+    orange, bouygues = sorted(_items(client), key=lambda item: item["first_date"])
+    kept = _decide(client, bouygues["transaction_id"], "confirm")
+    client.post(f"/banking/recurring/{kept['id']}/merge", json={"other_transaction_id": orange["transaction_id"]})
+    [part] = [part for part in _one(client)["parts"] if not part["is_root"]]
+
+    client.delete(f"/banking/recurring/{part['id']}/merge")
+
+    states = {item["id"]: item["state"] for item in _items(client)}
+    assert states == {kept["id"]: "confirmed", part["id"]: "confirmed"}
+
+
+def test_merging_a_merge_lets_each_part_be_undone_alone(client, session, master_key):
+    _phones(session, master_key)
+    _ops(session, master_key, *_months(CURRENT, "2026-05", 8, 5, "19.99", "PRLV SEPA FREE MOBILE"))
+    orange, bouygues, free = sorted(_items(client), key=lambda item: item["first_date"])
+    a, b, c = (_decide(client, item["transaction_id"], "confirm") for item in (orange, bouygues, free))
+    client.post(f"/banking/recurring/{b['id']}/merge", json={"other_id": a["id"]})
+    client.post(f"/banking/recurring/{c['id']}/merge", json={"other_id": b["id"]})
+
+    assert [part["id"] for part in _one(client)["parts"]] == [a["id"], b["id"], c["id"]]
+    client.delete(f"/banking/recurring/{b['id']}/merge")
+
+    assert sorted(len(item["parts"]) for item in _items(client)) == [0, 2]
+
+
+def test_undoing_what_was_never_merged_is_refused(client, session, master_key):
+    _ops(session, master_key, *_months(CURRENT, "2025-01", 8, 27, "11.99", "PRLV SEPA ORANGE SA"))
+    decided = _decide(client, _one(client)["transaction_id"], "confirm")
+
+    assert client.delete(f"/banking/recurring/{decided['id']}/merge").status_code == 409
+
+
+def test_forgetting_a_merge_forgets_its_parts(client, session, master_key):
+    merged, _ = _merged_phones(client, session, master_key)
+    # A part is undone from its recurring: the history lists the merge once.
+    said = [item["id"] for item in client.get("/banking/history").json() if item["kind"] == "recurring"]
+    assert said == [merged["id"]]
+
+    assert client.delete(f"/banking/recurring/{merged['id']}").status_code == 204
+
+    assert {(item["id"], item["state"]) for item in _items(client)} == {(None, "candidate")}
+    assert len(_items(client)) == 2
+
+
 def test_forgetting_a_decision_asks_again(client, session, master_key):
     _ops(session, master_key, *_months(CURRENT, "2026-01", 3, 2, "21.60", POCKET_MONEY))
     refused = _decide(client, _one(client)["transaction_id"], "refuse")
