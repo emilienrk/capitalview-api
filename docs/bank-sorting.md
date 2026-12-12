@@ -366,7 +366,9 @@ pas de série. Un paiement par virement prend ses remboursements comme les autre
 dump du 25/09 : les mêmes 25 séries, EDF, Olness et les intérêts compris (sans dictionnaire, l'ancienne règle carte les
 perdait : un montant rond devait tomber au jour près), aucune nouvelle ; « À trier » ne bouge pas. Un effet : le loyer
 confirmé « Frederic Durand », payé par virement, prend comme remboursement le crédit de 345 € du 29/07/2026 venu du
-même nom.*
+même nom.* Un tel crédit, définitif, porte `is_interest` dans l'onglet Opérations comme dans la Recherche, qui le
+marquent « Intérêts » : la règle reste lue par l'API, jamais refaite par le front. Classé autrement qu'en entrée, il ne
+l'est plus : l'utilisateur a dit ce qu'il est.
 
 **R47. Fusionner** fait un récurrent de deux qui se suivent : un contrat repris (Orange puis Bouygues), une allocation
 versée par une autre caisse, une série que la détection a coupée. Celui depuis lequel on fusionne reste, la **racine** ;
@@ -526,6 +528,8 @@ seuil (R21) n'y est jamais posé. Rien n'est détecté au libellé : c'est l'uti
 | Dépenses du mois, roue crantée (R57) | « Hors récurrents » ; « <montant> dépensés au <jour>, hors récurrents » |
 | Saisie sur un compte Espèces (R56) | entrée : champ « Ce que c'est » (« Retrait d'un de mes comptes », « Entrée », « Remboursement », « Reprise d'épargne », « Reprise d'investissement », « Non compté »), puis « Opération en face » (« <compte> · <jour> · <libellé> », « Aucune de celles-ci ») ou, sans rien en face, « Aucune sortie de ce montant à ces dates : l'entrée sera comptée en Non compté, et la paire vous sera proposée dans À trier dès que votre banque aura remonté le retrait. » ; sortie : « Déposé sur un de mes comptes ? » (« Non, dépensé », « <compte> · <jour> · <libellé> », « Oui, pas encore arrivé sur mon compte » et alors « La sortie ne comptera nulle part en attendant : la paire vous sera proposée dans À trier dès que votre banque aura remonté le dépôt. ») ; type d'opération « Comptage », champ « Montant compté », ligne « Vos opérations donnent X : une dépense en espèces de Y sera ajoutée. » / « une entrée de Y sera ajoutée, en Non compté. » et, dans ce second cas, « Un retrait oublié ? Liez-le d'abord depuis l'opération de votre compte (« Lier », puis « Retiré en espèces »), puis recomptez : sinon il comptera deux fois en dépense. » (docs/bank-ledger.md, L13) ; libellé facultatif, par défaut « Dépense en espèces », « Dépôt », « Retrait », « Entrée non comptée », « Écart de comptage »… (L10) |
 | Fenêtre « Lier », face à un compte Espèces (R56) | sur une sortie, encadré « Retiré en espèces ? » ; « L'entrée en face est ajoutée à votre compte Espèces et liée à ce retrait : la dépense comptera quand l'argent sortira du porte-monnaie. » ; bouton « Retiré en espèces », ou « Sur <compte> » par compte Espèces quand il y en a plusieurs. Sur une entrée, « Déposé depuis mes espèces ? » ; « La sortie en face est ajoutée à votre compte Espèces et liée à ce dépôt : ni dépense ni entrée. » ; bouton « Déposé depuis mes espèces », ou « Depuis <compte> » |
+| Opérations, par mois | « Net du mois » (entrées moins sorties, hors virements internes) ; un compte choisi : bascule « Entrées / sorties » / « Solde », tuile « Solde fin <mois> » ou « Solde aujourd'hui » et « +X € sur le mois » ; badge « Intérêts » (R46) ; ligne « Intérêts <année> : X acquis, Y attendus sur l'année à Z % » ; lien « Toute l'année <année> » vers la Recherche ; sur un livret réglementé, encadré « N opérations sans virement en face sur <compte> » et « Un livret réglementé ne reçoit que vos propres virements et ses intérêts, une fois par an au 31 décembre. Il manque peut-être un compte ou une saisie : ces opérations comptent comme des entrées ou des sorties. », fermable |
+| Opérations, Recherche | bouton « Filtres (N) » ; « Période personnalisée », « Sens et montant » ; tuiles « Entrées », « Sorties », « Net », « Opérations » (« médiane X ») ; « Répartition de la sélection » ; badge « Intérêts » (R46) |
 | Libellé séparé | bouton « Séparer » dans la liste « Choisir parmi les N opérations de ce libellé » ; dans la fenêtre du type, « Ce libellé couvre des opérations sans rapport ? Séparer » ; fenêtre « Séparer ce libellé » ; « Libellé séparé : chaque opération pose sa question seule. » (Annuler) ; mention « Libellé séparé » ; « Regrouper » (onglet Règles) |
 | Carte du compte, après la première synchronisation d'un compte rempli par import (docs/bank-ledger.md, L1 et L11) | encadré « N opérations importées remplacées par celles de votre banque à partir du JJ/MM/AAAA : M réponses sont à redonner dans À trier. » (sans la seconde moitié quand aucune réponse ne part) ; s'il reste des lignes importées plus anciennes, « N opérations importées remplacées par celles de votre banque à partir du JJ/MM/AAAA. Les K opérations d'avant restent celles de votre import : votre banque ne remonte pas plus loin. », la partie des réponses à redonner reprise avant la seconde phrase s'il y en a ; « Vos opérations importées donnent X, votre banque Y : la courbe a été relevée (abaissée) de Z. Votre import ne remonte sans doute pas à l'ouverture du compte, ou il lui manque des opérations. », ou, s'il en reste, « Vos opérations donnent X, votre banque Y : la courbe a été relevée (abaissée) de Z à partir du JJ/MM/AAAA. Avant cette date, elle reste celle de votre import, d'où une marche ce jour-là. » ; croix pour le masquer |
 
@@ -756,6 +760,19 @@ Les décisions et mesures, dans l'ordre. Une règle citée (R…) est celle d'au
   le médian à date passe de 1 001,65 € à 460,13 € : 542 € des 546 € de récurrents sont partis avant le 12, le loyer en
   tête, d'où la marche de début de mois que la lecture sans récurrents efface. Au 22, novembre : 4 647,23 € dépensés,
   3 962,85 € hors récurrents.
+- Les intérêts d'un livret réglementé sont marqués (R46). L'API en dit déjà la règle : un crédit sans paire n'y vient
+  que de la banque. Elle l'envoie maintenant dans `is_interest`, calculé à la lecture et jamais stocké, sur les
+  opérations du mois et les lignes de la Recherche (`LEDGER_VERSION` passe à 7). Seul l'affichage change : le drapeau
+  se lit après le type, sans rien consommer d'autre, donc paires, types, questions et totaux restent les mêmes, et
+  `_VERSION` ne bouge pas. Vérifié sur un cas construit : un crédit d'intérêts sur un Livret A est marqué ; un virement
+  apparié, un salaire sur le compte courant, un crédit en attente et un crédit reclassé en Non compté ne le sont pas.
+  Sur les opérations réelles d'Emilien (24 mois, Livret A) : 51 crédits, 50 appariés au compte courant, le seul marqué
+  est « *INTER.BRUTS 31/12/25 » du 02/01/2026. Écarté : une fenêtre de dates autour du 31 décembre pour écarter un dépôt
+  venu d'un compte non suivi. Les textes fixent la capitalisation au 31 décembre, pas le jour où la banque l'inscrit (le
+  02/01 ici) : la fenêtre aurait été une supposition. Le front signale plutôt, sur la vue d'un livret, ce qu'un livret
+  réglementé ne peut pas recevoir.
+- « Solde du mois » devient « Net du mois » : « solde » désigne partout ailleurs l'argent sur le compte. Un compte
+  choisi montre ce solde à la fin du mois, virements internes compris, à côté des totaux qui les laissent dehors.
 
 ### État des points
 
@@ -793,3 +810,4 @@ Les décisions et mesures, dans l'ordre. Une règle citée (R…) est celle d'au
 | Séparer un libellé : chaque opération demande seule, aucune règle née d'une réponse ne l'atteint (12/11) | fait |
 | Listes de mots écrites telles qu'elles agissent ; essai sans dictionnaire mesuré, non retenu (13/11) | fait |
 | Rejet de virement : crédit qui reprend tout le libellé du débit dans les 3 jours, même compte (22/11) | fait |
+| Intérêts d'un livret réglementé marqués, `is_interest` (12/12) | fait |

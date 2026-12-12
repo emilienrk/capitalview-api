@@ -41,6 +41,7 @@ from services.banking.flows import (
     _filing,
     _flow_groups,
     _internal_transfer_legs,
+    is_interest,
     _label,
     _load_movements,
     _pairing,
@@ -52,7 +53,7 @@ from services.encryption import decrypt_data, hash_index
 
 # Part of the ETag: a change to how rows are read or grouped must reach a
 # browser holding the previous ledger, even though no data moved.
-LEDGER_VERSION = "6"
+LEDGER_VERSION = "7"
 
 
 def ledger_etag(session: Session, user_uuid: str, master_key: str) -> str:
@@ -178,6 +179,7 @@ def build_ledger(session: Session, user_uuid: str, master_key: str) -> BankLedge
             question=question,
             open=index in open_rows,
             recurring=in_recurring,
+            is_interest=is_interest(movement, leg, resolution, filing),
         ))
     rows.reverse()
     merged, groups = _merge_groups(group_index, occurrences, words)

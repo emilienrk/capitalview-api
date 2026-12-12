@@ -12,6 +12,7 @@ from sqlmodel import Session
 from dtos.banking import CashflowType, TypeScope
 from models.bank import BankAccount
 from services.banking.flows import list_month_transactions, set_transaction_type
+from services.banking.ledger import build_ledger
 from services.banking.real_cashflow import (
     PeriodNotCompletedError, _per_month, _Tally, _totals, real_cashflow_month, real_cashflow_recent,
     real_cashflow_year,
@@ -230,6 +231,32 @@ def test_livret_interest_is_income(session: Session, master_key: str):
     _ops(session, master_key, (LIVRET, "2026-03-31", "64.00", "CRDT", "*INTER.BRUTS 2025"))
     assert _figures(_year(session, master_key).totals) == {"income": Decimal("64.00")}
 
+
+def _interest(session: Session, master_key: str, period: str) -> set[str]:
+    """The labels marked as interest, in the month's list and in the search, which must agree."""
+    month = {label for label, tx in _month(session, master_key, period).items() if tx.is_interest}
+    ledger = {row.label for row in build_ledger(session, USER, master_key).rows if row.is_interest}
+    assert month == {label for label in ledger if label in _month(session, master_key, period)}
+    return month
+
+
+def test_an_unpaired_credit_on_a_livret_is_marked_as_its_interest(session: Session, master_key: str):
+    _ops(
+        session, master_key,
+        (LIVRET, "2026-01-02", "64.00", "CRDT", "*INTER.BRUTS 31/12/25"),
+        (CURRENT, "2026-01-05", "300.00", "DBIT", "VIR Virement vers Livret A"),
+        (LIVRET, "2026-01-05", "300.00", "CRDT", "VIR Virement depuis Compte courant"),
+        (CURRENT, "2026-01-02", "2000.00", "CRDT", "VIR SEPA EMPLOYEUR SALAIRE"),
+    )
+    _store(session, master_key, LIVRET, _raw("5.00", "CRDT", "2026-01-03", ref="pending", status="PDNG", label="INTERETS EN COURS"))
+    assert _interest(session, master_key, "2026-01") == {"*INTER.BRUTS 31/12/25"}
+
+
+def test_an_interest_credit_typed_otherwise_loses_its_mark(session: Session, master_key: str):
+    _ops(session, master_key, (LIVRET, "2026-01-02", "500.00", "CRDT", "VIR M DUPONT"))
+    assert _interest(session, master_key, "2026-01") == {"VIR M DUPONT"}
+    _answer(session, master_key, "VIR M DUPONT", CashflowType.NEUTRAL, period="2026-01")
+    assert _interest(session, master_key, "2026-01") == set()
 
 def test_a_refund_lowers_the_expenses_and_the_net_follows(session: Session, master_key: str):
     _ops(

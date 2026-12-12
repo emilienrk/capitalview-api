@@ -274,6 +274,7 @@ class _Filing(NamedTuple):
     # Every deposit and withdrawal the user declared, faced or not.
     declared: Contributions = Contributions()
     cash: frozenset[str] = frozenset()
+    regulated: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -737,6 +738,7 @@ def _filing(
     return _Filing(
         master_key=master_key,
         savings=_savings_accounts(accounts, master_key),
+        regulated=_regulated_savings(accounts, master_key),
         rules=load_rules(session, user_uuid, master_key),
         patterns=patterns,
         contributions=contributions,
@@ -1371,6 +1373,16 @@ def _asks_deposit(
     return facing is not None and _asks_flow(movement, leg, label, resolution, facing, Decimal("0"))
 
 
+def is_interest(movement: _Movement, leg: _TransferLeg | None, resolution: Resolution, filing: _Filing) -> bool:
+    """R46: on a regulated savings account money only comes from its holder,
+    so a credit nothing pairs there is the bank's interest. Typed as anything
+    but income, the user has said what it is."""
+    return (
+        movement.is_credit and movement.is_final and leg is None and not movement.adjustment
+        and movement.account_bidx in filing.regulated and resolution.type is CashflowType.INCOME
+    )
+
+
 def _item_builder(
     movements: list[_Movement],
     transfer_legs: dict[int, _TransferLeg],
@@ -1443,6 +1455,7 @@ def _item_builder(
             origin=movement.origin,
             deletable=_deletable(movement, accounts),
             label_separated=filing.rules.separates(movement.account_bidx, movement.is_credit, label_signature(label)),
+            is_interest=is_interest(movement, leg, resolution, filing),
         )
 
     return item

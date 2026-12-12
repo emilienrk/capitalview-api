@@ -489,6 +489,8 @@ class BankTransactionItem(BaseModel):
     # Its label is separated (docs/bank-sorting.md, R54): it is answered alone,
     # never for the label.
     label_separated: bool = False
+    # The bank's interest on a regulated savings account (R46).
+    is_interest: bool = False
 
 
 class BankTransactionsResponse(BaseModel):
@@ -735,6 +737,8 @@ class BankLedgerRow(BaseModel):
     # recurring payment's, or whose income a counted recurring income's, so
     # their `signed` add up to its figure.
     recurring: int | None = None
+    # The bank's interest on a regulated savings account (R46).
+    is_interest: bool = False
 
 
 class BankLedgerRecurring(BaseModel):
