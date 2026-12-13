@@ -806,7 +806,8 @@ def _coverage_gaps(
 
     A linked account is complete up to its last sync, whatever its last
     operation: a quiet account is not a stale one. An imported one is known
-    only as far as its last operation.
+    only as far as its last operation. Before the opening day the user gave,
+    the account did not exist: nothing there is missing.
     """
     links = _links(session, user_uuid, master_key)
     gaps = []
@@ -814,10 +815,11 @@ def _coverage_gaps(
         if bidx not in patterns.coverage:
             continue
         first, last = patterns.coverage[bidx]
-        covered_until = _covered_until(accounts.by_bidx[bidx], links.get(bidx), last)
-        starts_late, ends_early = first > start, covered_until < end
+        account = accounts.by_bidx[bidx]
+        covered_until = _covered_until(account, links.get(bidx), last)
+        expected_from = max(start, account.opened_at) if account.opened_at else start
+        starts_late, ends_early = first > expected_from, covered_until < end
         if starts_late or ends_early:
-            account = accounts.by_bidx[bidx]
             gaps.append(RealCashflowCoverageGap(
                 account_id=account.uuid,
                 account_name=decrypt_data(account.name_enc, master_key),

@@ -214,17 +214,23 @@ class TestStoredPatterns:
 class TestOpeningDate:
     """An account was open by its first operation, whatever date was given."""
 
-    @pytest.mark.parametrize("given", [None, date(2025, 6, 1)], ids=["missing", "after"])
-    def test_the_rebuild_moves_it_back_to_the_first_operation(self, session: Session, master_key: str, given):
+    def test_the_rebuild_moves_a_later_date_back_to_the_first_operation(self, session: Session, master_key: str):
         _ops(session, master_key, *_top_up("03", "05", "20.00"), *_top_up("04", "10", "35.50"))
         account = session.get(BankAccount, CURRENT)
-        account.opened_at = given
+        account.opened_at = date(2025, 6, 1)
         session.add(account)
         session.commit()
 
         transfer_patterns(session, USER, master_key, rebuild=True)
 
         assert session.get(BankAccount, CURRENT).opened_at == date(2025, 3, 6)
+
+    def test_a_missing_date_is_left_for_the_user_to_give(self, session: Session, master_key: str):
+        _ops(session, master_key, *_top_up("03", "05", "20.00"))
+
+        transfer_patterns(session, USER, master_key, rebuild=True)
+
+        assert session.get(BankAccount, CURRENT).opened_at is None
 
     def test_an_earlier_date_is_kept(self, session: Session, master_key: str):
         _ops(session, master_key, *_top_up("03", "05", "20.00"))

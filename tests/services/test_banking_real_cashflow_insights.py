@@ -232,6 +232,21 @@ class TestCoverage:
         )
         assert real_cashflow_month(session, USER, master_key, "2026-03", today=TODAY).coverage_gaps == []
 
+    def test_an_account_opened_on_its_first_operation_misses_nothing_before(self, session: Session, master_key: str):
+        _ops(
+            session, master_key,
+            (CURRENT, "2025-12-30", "10.00", "DBIT", "CARTE MAGASIN CB*08"),
+            (LIVRET, "2026-02-10", "300.00", "CRDT", "VIR Virement depuis Compte courant"),
+        )
+        _set_account(session, master_key, CURRENT, synced=TODAY)
+        _set_account(session, master_key, LIVRET, name="Livret A", synced=TODAY)
+        livret = session.get(BankAccount, LIVRET)
+        livret.opened_at = date(2026, 2, 10)
+        session.add(livret)
+        session.commit()
+
+        assert _year(session, master_key).coverage_gaps == []
+
     def test_an_account_spanning_the_period_exactly_leaves_no_gap(self, session: Session, master_key: str):
         _ops(session, master_key, (CURRENT, "2026-03-01", "10.00", "DBIT", "CARTE MAGASIN CB*08"))
         _set_account(session, master_key, CURRENT, synced=date(2026, 3, 31))

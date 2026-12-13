@@ -771,6 +771,12 @@ Les décisions et mesures, dans l'ordre. Une règle citée (R…) est celle d'au
   venu d'un compte non suivi. Les textes fixent la capitalisation au 31 décembre, pas le jour où la banque l'inscrit (le
   02/01 ici) : la fenêtre aurait été une supposition. Le front signale plutôt, sur la vue d'un livret, ce qu'un livret
   réglementé ne peut pas recevoir.
+- La date d'ouverture d'un compte n'est plus remplie d'office avec sa première opération ; une date saisie après elle
+  y est toujours ramenée. Remplie d'office, elle ne disait plus si l'utilisateur l'avait donnée, et aucun calcul ne
+  la lisait seule (historique et soldes prennent déjà la plus ancienne de la création, de l'ouverture et de la
+  première opération). Le signalement « n'a d'opérations que depuis… » part désormais de l'ouverture saisie : avant,
+  le compte n'existait pas, rien n'y manque. Demandé par Emilien pour Bouclier et Sandbox. Les dates déjà remplies
+  restent (un seul utilisateur, aucune reprise) : chez lui, elles valent la première opération de chaque compte.
 - « Solde du mois » devient « Net du mois » : « solde » désigne partout ailleurs l'argent sur le compte. Un compte
   choisi montre ce solde à la fin du mois, virements internes compris, à côté des totaux qui les laissent dehors.
 
