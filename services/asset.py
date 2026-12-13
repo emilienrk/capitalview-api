@@ -24,6 +24,10 @@ from dtos.transaction import AccountHistoryPosition, AccountHistorySnapshotRespo
 from services.encryption import encrypt_data, decrypt_data, hash_index
 
 
+# The valuation a sale writes: it carries the sale price and goes with the sale.
+SALE_VALUATION_SOURCE = "sell"
+
+
 def _valuation_sort_key(v: AssetValuation, master_key: str) -> tuple[date, datetime]:
     """Sort by valued_at first, then created_at as tiebreaker."""
     valued_at = _decrypt_valued_at(v.valued_at_enc, master_key) or date.min
@@ -365,8 +369,42 @@ def sell_asset(
         estimated_value=data.sold_price,
         valued_at=data.sold_at,
         master_key=master_key,
-        source="sell",
+        source=SALE_VALUATION_SOURCE,
     )
+
+    session.add(asset)
+    session.commit()
+    session.refresh(asset)
+
+    latest = _pick_latest_valuation(
+        session.exec(
+            select(AssetValuation).where(AssetValuation.asset_uuid == asset.uuid)
+        ).all(),
+        master_key,
+    )
+
+    return _map_asset_to_response(asset, master_key, latest)
+
+
+def cancel_asset_sale(
+    session: Session,
+    asset_uuid: str,
+    master_key: str,
+) -> AssetResponse:
+    """Put a sold asset back among the user's possessions, dropping the sale's valuation."""
+    asset = session.get(Asset, asset_uuid)
+    if not asset:
+        raise ValueError("Asset not found")
+
+    asset.sold_price_enc = None
+    asset.sold_at_enc = None
+    for v in session.exec(
+        select(AssetValuation).where(
+            AssetValuation.asset_uuid == asset_uuid,
+            AssetValuation.source == SALE_VALUATION_SOURCE,
+        )
+    ).all():
+        session.delete(v)
 
     session.add(asset)
     session.commit()
@@ -475,7 +513,7 @@ def create_valuation(
     master_key: str,
 ) -> AssetValuationResponse:
     """Add a valuation entry for an asset."""
-    _ensure_valuation_date_not_before_acquisition(
+    _ensure_valuation_date_while_owned(
         session=session,
         asset_uuid=asset_uuid,
         valued_at=data.valued_at,
@@ -506,8 +544,11 @@ def update_valuation(
     master_key: str,
 ) -> AssetValuationResponse:
     """Update a valuation entry."""
+    if valuation.source == SALE_VALUATION_SOURCE:
+        raise ValueError("L'estimation de la vente suit le prix de vente : annulez la vente pour la changer.")
+
     if "valued_at" in data.model_fields_set and data.valued_at is not None:
-        _ensure_valuation_date_not_before_acquisition(
+        _ensure_valuation_date_while_owned(
             session=session,
             asset_uuid=valuation.asset_uuid,
             valued_at=data.valued_at,
@@ -629,30 +670,35 @@ def _decrypt_valued_at(valued_at_enc: str, master_key: str) -> date | None:
         return None
 
 
-def _ensure_valuation_date_not_before_acquisition(
+def _ensure_valuation_date_while_owned(
     session: Session,
     asset_uuid: str,
     valued_at: str,
     master_key: str,
 ) -> None:
-    """Reject valuation dates older than explicit acquisition date."""
+    """Reject valuation dates before an explicit acquisition date or after the sale."""
     asset = session.get(Asset, asset_uuid)
     if not asset:
-        return
-
-    # Only enforce this rule when user has explicitly provided an acquisition date.
-    if not asset.acquisition_date_enc:
         return
 
     valuation_date = _parse_date_str(valued_at)
     if not valuation_date:
         return
 
-    acquired_at = get_asset_acquired_at(asset, master_key)
-    if valuation_date < acquired_at:
-        raise ValueError(
-            f"La date de valorisation ne peut pas etre avant la date d'acquisition ({acquired_at.isoformat()})."
-        )
+    # Only enforce this rule when user has explicitly provided an acquisition date.
+    if asset.acquisition_date_enc:
+        acquired_at = get_asset_acquired_at(asset, master_key)
+        if valuation_date < acquired_at:
+            raise ValueError(
+                f"La date de valorisation ne peut pas etre avant la date d'acquisition ({acquired_at.isoformat()})."
+            )
+
+    if asset.sold_at_enc:
+        sold_at = _parse_date_str(decrypt_data(asset.sold_at_enc, master_key))
+        if sold_at and valuation_date > sold_at:
+            raise ValueError(
+                f"La date de valorisation ne peut pas être après la vente ({sold_at.isoformat()})."
+            )
 
 
 def get_asset_acquired_at(asset: Asset, master_key: str) -> date:

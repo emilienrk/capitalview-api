@@ -239,6 +239,88 @@ def test_sell_asset_triggers_history_rebuild(session, master_key):
         assert from_date_arg == date(2024, 1, 1)
 
 
+def test_journal_lists_sold_assets(session, master_key):
+    client = TestClient(app)
+    client.post("/assets", json={"name": "Kept", "category": "Autre", "estimated_value": 100})
+    sold = client.post("/assets", json={"name": "Gone", "category": "Autre", "purchase_price": 300}).json()
+    client.post(f"/assets/{sold['id']}/sell", json={"sold_price": 250, "sold_at": "2025-03-01"})
+
+    r = client.get("/assets/journal")
+    assert r.status_code == 200
+    by_name = {a["name"]: a for a in r.json()}
+    assert set(by_name) == {"Kept", "Gone"}
+    assert by_name["Kept"]["sold_at"] is None
+    assert by_name["Gone"]["sold_at"] == "2025-03-01"
+    assert float(by_name["Gone"]["profit_loss"]) == -50
+
+
+def test_cancel_sale_restores_asset(session, master_key):
+    client = TestClient(app)
+    created = client.post("/assets", json={
+        "name": "Undo",
+        "category": "Autre",
+        "purchase_price": 100,
+        "estimated_value": 150,
+        "acquisition_date": "2024-01-01",
+    }).json()
+    client.post(f"/assets/{created['id']}/sell", json={"sold_price": 400, "sold_at": "2025-06-15"})
+
+    with patch("routes.asset.rebuild_account_history_now") as mock_rebuild:
+        r = client.post(f"/assets/{created['id']}/cancel-sale")
+        assert r.status_code == 200
+        assert mock_rebuild.call_args[0][2] == date(2024, 1, 1)
+    data = r.json()
+    assert data["sold_at"] is None
+    assert data["sold_price"] is None
+    assert float(data["estimated_value"]) == 150
+
+    listed = client.get("/assets").json()
+    assert [a["name"] for a in listed["assets"]] == ["Undo"]
+
+
+def test_cancel_sale_refuses_unsold_asset(session, master_key):
+    client = TestClient(app)
+    created = client.post("/assets", json={"name": "Active", "category": "Autre", "estimated_value": 100}).json()
+    assert client.post(f"/assets/{created['id']}/cancel-sale").status_code == 400
+    assert client.post("/assets/nonexistent/cancel-sale").status_code == 404
+
+
+def test_sold_asset_takes_valuations_only_while_owned(session, master_key):
+    client = TestClient(app)
+    created = client.post("/assets", json={
+        "name": "Bounded",
+        "category": "Autre",
+        "purchase_price": 100,
+        "acquisition_date": "2024-01-01",
+    }).json()
+    client.post(f"/assets/{created['id']}/sell", json={"sold_price": 300, "sold_at": "2025-06-15"})
+
+    inside = client.post(f"/assets/{created['id']}/valuations", json={"estimated_value": 200, "valued_at": "2025-01-01"})
+    assert inside.status_code == 201
+    after = client.post(f"/assets/{created['id']}/valuations", json={"estimated_value": 250, "valued_at": "2025-07-01"})
+    assert after.status_code == 400
+
+    moved = client.put(
+        f"/assets/{created['id']}/valuations/{inside.json()['id']}",
+        json={"valued_at": "2025-08-01"},
+    )
+    assert moved.status_code == 400
+
+
+def test_sale_valuation_cannot_be_edited_or_deleted(session, master_key):
+    client = TestClient(app)
+    created = client.post("/assets", json={"name": "Locked", "category": "Autre", "purchase_price": 100}).json()
+    client.post(f"/assets/{created['id']}/sell", json={"sold_price": 300, "sold_at": "2025-06-15"})
+    sale = next(
+        v for v in client.get(f"/assets/{created['id']}/valuations").json() if v["source"] == "sell"
+    )
+
+    assert client.put(
+        f"/assets/{created['id']}/valuations/{sale['id']}", json={"estimated_value": 1}
+    ).status_code == 400
+    assert client.delete(f"/assets/{created['id']}/valuations/{sale['id']}").status_code == 400
+
+
 # ──────────────────────── Profit/Loss ─────────────────────
 
 def test_profit_loss_calculation(session, master_key):

@@ -26,6 +26,7 @@ from services.asset import (
     update_asset,
     delete_asset as service_delete_asset,
     sell_asset as service_sell_asset,
+    cancel_asset_sale,
     create_valuation,
     update_valuation as service_update_valuation,
     get_asset_valuations,
@@ -33,6 +34,7 @@ from services.asset import (
     get_asset_portfolio_history,
     get_asset_rebuild_start_date,
     get_asset_acquired_at,
+    SALE_VALUATION_SOURCE,
 )
 from services.account_history import rebuild_account_history_now
 from services.encryption import hash_index
@@ -98,6 +100,16 @@ def get_portfolio_history(
 ):
     """Get historical daily snapshots for the user's asset portfolio."""
     return get_asset_portfolio_history(session, current_user.uuid, master_key)
+
+
+@router.get("/journal", response_model=list[AssetResponse])
+def journal(
+    current_user: Annotated[User, Depends(get_current_user)],
+    master_key: Annotated[str, Depends(get_master_key)],
+    session: Session = Depends(get_session),
+):
+    """Every asset the user has owned, sold ones included: the journal's purchases and sales."""
+    return get_user_assets(session, current_user.uuid, master_key, include_sold=True).assets
 
 
 @router.get("/{asset_id}", response_model=AssetResponse)
@@ -203,6 +215,33 @@ def sell(
     rebuild_from = min(acquired_at, sold_at)
     _rebuild_asset_history(current_user.uuid, master_key, rebuild_from)
 
+    return result
+
+
+@router.post("/{asset_id}/cancel-sale", response_model=AssetResponse)
+def cancel_sale(
+    asset_id: str,
+    current_user: Annotated[User, Depends(get_current_user)],
+    master_key: Annotated[str, Depends(get_master_key)],
+    session: Session = Depends(get_session),
+):
+    """Undo a sale entered by mistake: the asset counts again from its sale date on."""
+    existing = get_asset(session, asset_id, current_user.uuid, master_key)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    if existing.sold_at is None:
+        raise HTTPException(status_code=400, detail="Ce bien n'est pas vendu")
+
+    from models.asset import Asset as AssetModel
+
+    acquired_at = get_asset_acquired_at(session.get(AssetModel, asset_id), master_key)
+    try:
+        sold_at = datetime.fromisoformat(existing.sold_at.replace("Z", "+00:00")).date()
+    except Exception:
+        sold_at = acquired_at
+
+    result = cancel_asset_sale(session, asset_id, master_key)
+    _rebuild_asset_history(current_user.uuid, master_key, min(acquired_at, sold_at))
     return result
 
 
@@ -322,6 +361,8 @@ def remove_valuation(
     v = session.get(AssetValuationModel, valuation_id)
     if not v or v.asset_uuid != asset_id:
         raise HTTPException(status_code=404, detail="Valuation not found")
+    if v.source == SALE_VALUATION_SOURCE:
+        raise HTTPException(status_code=400, detail="L'estimation de la vente part avec la vente : annulez la vente.")
 
     try:
         from services.encryption import decrypt_data
