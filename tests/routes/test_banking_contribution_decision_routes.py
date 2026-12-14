@@ -1,5 +1,5 @@
 """
-Route tests for POST /banking/contribution-decisions.
+Route tests for POST /banking/contribution-decisions and /banking/hidden-contributions.
 """
 import pytest
 from fastapi.testclient import TestClient
@@ -75,3 +75,22 @@ def test_a_movement_facing_another_day_is_a_400(client, session, master_key):
         "transaction_id": tx["id"], "contribution_id": far.id, "kind": "contribution",
     })
     assert response.status_code == 400
+
+
+def test_hiding_a_movement_nothing_faces_lists_it_in_the_history(client, session, master_key):
+    _seed(session, master_key)
+    far = _deposit(session, master_key, "2026-03-20", "75")
+
+    response = client.post("/banking/hidden-contributions", json={"contribution_id": far.id})
+    assert response.status_code == 200
+    [item] = client.get("/banking/history").json()
+    assert (item["kind"], item["id"], item["contribution"]["id"], item["contribution"]["amount"]) == (
+        "hidden", response.json()["id"], far.id, "75.00",
+    )
+    assert client.delete(f"/banking/history/hidden/{item['id']}").status_code == 204
+    assert client.get("/banking/history").json() == []
+
+
+def test_hiding_an_unknown_movement_is_a_404(client, session, master_key):
+    _seed(session, master_key)
+    assert client.post("/banking/hidden-contributions", json={"contribution_id": "nope"}).status_code == 404

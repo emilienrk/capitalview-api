@@ -24,6 +24,7 @@ from models.banking import (
     BankAccountLink,
     BankAuthorization,
     BankContributionDecision,
+    BankHiddenContribution,
     BankLabelSeparation,
     BankSession,
     BankRecurringSeries,
@@ -375,6 +376,7 @@ def purge_account(session: Session, user: User, master_key: str) -> dict[str, in
     wipe(UserBankConnection, UserBankConnection.user_uuid_bidx == user_bidx)
     wipe(BankTransferDecision, BankTransferDecision.user_uuid_bidx == user_bidx)
     wipe(BankContributionDecision, BankContributionDecision.user_uuid_bidx == user_bidx)
+    wipe(BankHiddenContribution, BankHiddenContribution.user_uuid_bidx == user_bidx)
     wipe(BankTransferPatterns, BankTransferPatterns.user_uuid_bidx == user_bidx)
     wipe(InvestorAnalyticsCache, InvestorAnalyticsCache.user_uuid_bidx == user_bidx)
     wipe(BankTypeRule, BankTypeRule.user_uuid_bidx == user_bidx)

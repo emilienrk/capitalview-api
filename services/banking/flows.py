@@ -87,7 +87,12 @@ from services.banking.contributions import (
     match_candidates,
     unfaced,
 )
-from services.banking.contribution_decisions import ContributionDecisions, drop_yes, load_contribution_decisions
+from services.banking.contribution_decisions import (
+    ContributionDecisions,
+    drop_yes,
+    hidden_contributions,
+    load_contribution_decisions,
+)
 from services.banking.label_separations import load_separations, save_separation
 from services.banking.labels import label_signature, label_words
 from services.banking.linking import readable_account_bidxs
@@ -1622,6 +1627,8 @@ def review_queue(
     transfer_legs = _internal_transfer_legs(movements, pairing)
     filing = _filing(session, user_uuid, master_key, accounts, pairing.patterns, movements, transfer_legs)
     item = _item_builder(movements, transfer_legs, accounts, filing)
+    # Hidden from the list only: still matched, so an account added since faces them.
+    hidden = {row.contribution_ref_bidx for row in hidden_contributions(session, hash_index(user_uuid, master_key))}
 
     questions: list[BankReviewItem] = []
     for index, movement in enumerate(movements):
@@ -1666,10 +1673,10 @@ def review_queue(
         questions=questions,
         unfaced=[
             BankUnfacedContribution(
-                day=c.day, account_name=c.account_name, amount=c.amount, is_deposit=c.is_deposit,
+                id=c.ref, day=c.day, account_name=c.account_name, amount=c.amount, is_deposit=c.is_deposit,
             )
             for c in reversed(_unfaced(movements, transfer_legs, filing))
-            if year is None or c.day.year == year
+            if (year is None or c.day.year == year) and hash_index(c.ref, master_key) not in hidden
         ],
     )
 

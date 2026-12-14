@@ -9,7 +9,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
-from sqlmodel import Session
+from sqlmodel import Session, select
 
 from dtos.banking import (
     BankContributionDecisionKind as Said,
@@ -22,6 +22,7 @@ from dtos.banking import (
 from dtos.crypto import CryptoCompositeTransactionCreate
 from models.crypto import CryptoAccount
 from models.enums import CryptoCompositeTransactionType
+from models.banking import BankHiddenContribution
 from models.stock import StockAccount, StockTransaction
 from services.banking.contributions import (
     Candidate,
@@ -34,7 +35,11 @@ from services.banking.contributions import (
 from services.banking.flows import (
     clear_transaction_type, list_flow_group, list_month_transactions, review_queue, set_transaction_type,
 )
-from services.banking.contribution_decisions import record_contribution_decision
+from services.banking.contribution_decisions import (
+    ContributionNotFoundError,
+    hide_contribution,
+    record_contribution_decision,
+)
 from services.banking.history import action_history, undo_action
 from services.banking.real_cashflow import real_cashflow_month
 from services.banking.transfer_decisions import DecisionError, record_decision
@@ -978,6 +983,49 @@ class TestReviewQueue:
         _answer(session, master_key, _month(session, master_key)["VIR Virement vers PEA"].id)
 
         assert review_queue(session, USER, master_key).unfaced == []
+
+    def test_a_hidden_deposit_leaves_the_list_and_is_withdrawn_from_the_history(
+        self, session: Session, master_key: str,
+    ):
+        self._march(session, master_key)
+        _pea(session, master_key)
+        _deposit(session, master_key, "2026-03-05", "445.82")
+        _deposit(session, master_key, "2026-03-12", "13.69")
+        [later, earlier] = review_queue(session, USER, master_key).unfaced
+
+        hide_contribution(session, USER, master_key, earlier.id)
+        assert [u.id for u in review_queue(session, USER, master_key).unfaced] == [later.id]
+        [hidden] = [item for item in action_history(session, USER, master_key) if item.kind is BankHistoryKind.HIDDEN]
+        assert hidden.contribution == earlier
+
+        undo_action(session, USER, master_key, BankHistoryKind.HIDDEN, hidden.id)
+        assert [u.id for u in review_queue(session, USER, master_key).unfaced] == [later.id, earlier.id]
+
+    def test_a_hidden_deposit_still_faces_an_operation_found_since(self, session: Session, master_key: str):
+        """Hiding says where the money went, not that nothing faces it: an account added later still does."""
+        self._march(session, master_key)
+        _pea(session, master_key)
+        _deposit(session, master_key, "2026-03-05", "200")
+        [deposit] = review_queue(session, USER, master_key).unfaced
+        hide_contribution(session, USER, master_key, deposit.id)
+
+        _ops(session, master_key, (CURRENT, "2026-03-05", "200.00", "DBIT", "VIR Virement vers PEA"))
+        tx = _month(session, master_key)["VIR Virement vers PEA"]
+        assert (tx.asks_contribution, tx.contribution.id) == (True, deposit.id)
+
+    def test_hiding_a_movement_that_is_not_the_users_fails(self, session: Session, master_key: str):
+        with pytest.raises(ContributionNotFoundError):
+            hide_contribution(session, USER, master_key, "not-a-deposit")
+
+    def test_a_hidden_deposit_goes_with_its_account(self, session: Session, master_key: str):
+        self._march(session, master_key)
+        _pea(session, master_key)
+        _deposit(session, master_key, "2026-03-05", "200")
+        [deposit] = review_queue(session, USER, master_key).unfaced
+        hide_contribution(session, USER, master_key, deposit.id)
+
+        delete_stock_account(session, PEA, master_key)
+        assert session.exec(select(BankHiddenContribution)).all() == []
 
     def test_an_operation_a_rule_types_otherwise_asks_nothing_and_lists_it(self, session: Session, master_key: str):
         """The rule speaks for the label; the deposit days away is left to the list, not covered unsaid."""

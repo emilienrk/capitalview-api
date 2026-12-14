@@ -18,12 +18,16 @@ keeps its two legs:
 - **no** takes the operation out of the matching: it reads as any other, and
   the declared movement is free to face another one.
 
+A declared movement nothing faces can also be hidden from the list of those
+(`flows._unfaced`): the user knows where the money went. It stays in the
+matching, so an account added since still faces it.
+
 A decision holds while its two sides still face each other (`contributions.fits`):
 a deposit deleted or moved since leaves the operation read as if nothing had
 been said. A rule teaches nothing here: it speaks for a label, and one label may
 go to the investment account one day and anywhere the next.
 
-Rules: docs/bank-sorting.md — R16, R19.
+Rules: docs/bank-sorting.md — R16, R19, R26.
 """
 
 from __future__ import annotations
@@ -36,7 +40,7 @@ import sqlalchemy as sa
 from sqlmodel import Session, select
 
 from dtos.banking import BankContributionDecisionKind
-from models.banking import BankContributionDecision
+from models.banking import BankContributionDecision, BankHiddenContribution
 from models.currency import BASE_CURRENCY
 from services.banking.contributions import Candidate, Contribution, fits, load_contributions
 from services.banking.linking import readable_account_bidxs
@@ -166,14 +170,51 @@ def forget_declared(session: Session, user_bidx: str, refs: Collection[str], mas
     uuids, so they would not hold again either."""
     if not refs:
         return
-    session.exec(
-        sa.delete(BankContributionDecision).where(
-            BankContributionDecision.user_uuid_bidx == user_bidx,
-            BankContributionDecision.contribution_ref_bidx.in_(  # type: ignore[attr-defined]
-                [hash_index(ref, master_key) for ref in refs]
-            ),
+    ref_bidxs = [hash_index(ref, master_key) for ref in refs]
+    for model in (BankContributionDecision, BankHiddenContribution):
+        session.exec(
+            sa.delete(model).where(
+                model.user_uuid_bidx == user_bidx,
+                model.contribution_ref_bidx.in_(ref_bidxs),  # type: ignore[attr-defined]
+            )
+        )
+
+
+def hide_contribution(session: Session, user_uuid: str, master_key: str, contribution_id: str) -> str:
+    """Keep this declared movement out of the list of those nothing faces; the
+    id the history withdraws it under."""
+    if contribution_id not in {c.ref for c in load_contributions(session, user_uuid, master_key).all()}:
+        raise ContributionNotFoundError(contribution_id)
+    user_bidx = hash_index(user_uuid, master_key)
+    ref = hash_index(contribution_id, master_key)
+    hidden = session.exec(select(BankHiddenContribution).where(
+        BankHiddenContribution.user_uuid_bidx == user_bidx, BankHiddenContribution.contribution_ref_bidx == ref,
+    )).first()
+    if hidden is None:
+        hidden = BankHiddenContribution(
+            user_uuid_bidx=user_bidx, contribution_ref_bidx=ref, created_at=datetime.now(timezone.utc),
+        )
+        session.add(hidden)
+        session.commit()
+    return hidden.uuid
+
+
+def hidden_contributions(session: Session, user_bidx: str) -> list[BankHiddenContribution]:
+    return list(session.exec(
+        select(BankHiddenContribution).where(BankHiddenContribution.user_uuid_bidx == user_bidx)
+    ).all())
+
+
+def forget_hidden(session: Session, user_uuid: str, master_key: str, hidden_id: str) -> bool:
+    """Put one hidden movement back in the list; False when the user hid none under this id."""
+    deleted = session.exec(
+        sa.delete(BankHiddenContribution).where(
+            BankHiddenContribution.uuid == hidden_id,
+            BankHiddenContribution.user_uuid_bidx == hash_index(user_uuid, master_key),
         )
     )
+    session.commit()
+    return bool(deleted.rowcount)
 
 
 def forget_operations(session: Session, user_bidx: str, refs: Collection[str]) -> int:

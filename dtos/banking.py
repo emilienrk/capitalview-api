@@ -566,6 +566,17 @@ class BankContributionDecisionCreate(BankContributionAnswer):
     also: list[BankContributionAnswer] = []
 
 
+class BankHiddenContributionCreate(BaseModel):
+    """POST /banking/hidden-contributions — this declared deposit or withdrawal
+    came from elsewhere: out of the list of those no operation faces."""
+    contribution_id: str
+
+
+class BankHiddenContributionResult(BaseModel):
+    """The id the history withdraws a hidden movement under (DELETE /banking/history/hidden/{id})."""
+    id: str
+
+
 class BankTransferDecisionCreate(BaseModel):
     """POST /banking/transfer-decisions — settle two movements, in either order."""
     transaction_id: str
@@ -627,6 +638,8 @@ class BankUnfacedContribution(BaseModel):
     """A deposit or a withdrawal declared on an investment account that no bank
     operation faces: the money came from, or went to, an account the app does
     not hold. Shown, never asked: no answer would change a total."""
+    # The declared row, what POST /banking/hidden-contributions names.
+    id: str
     day: date
     account_name: str
     amount: Decimal
@@ -657,6 +670,8 @@ class BankHistoryKind(str, Enum):
     # A type forced on one operation.
     TYPE = "type"
     RECURRING = "recurring"
+    # A declared movement facing nothing, kept out of that list.
+    HIDDEN = "hidden"
 
 
 class BankHistoryOperation(BaseModel):
@@ -686,6 +701,8 @@ class BankHistoryItem(BaseModel):
     # A type chosen by hand that a pair recognised since outranks: said, never
     # replaced in silence.
     overridden_by_pair: bool = False
+    # The declared movement a hidden one is, while it is still there.
+    contribution: BankUnfacedContribution | None = None
 
 
 class BankLedgerAccount(BaseModel):

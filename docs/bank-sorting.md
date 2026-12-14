@@ -196,6 +196,11 @@ ne reçoivent pas de question et ne changent aucun total (`flows._unfaced`, `con
   sont toujours. Interrupteur par compte, coupé par défaut (`PlacementAccount.paid_in_outside_banks`).
 - Seuls les dépôts compris dans l'historique bancaire sont jugés, et pas les 2 derniers jours ouvrés, où l'autre côté
   peut ne pas être encore passé.
+- Un dépôt listé se masque (croix sur sa ligne) quand l'utilisateur sait d'où vient l'argent : il quitte la liste et
+  entre dans l'historique des réponses (R36), d'où « Annuler » le remet. Il reste dans la recherche : une opération
+  trouvée depuis, sur un compte ajouté par exemple, lui fait face comme avant. La décision part avec le compte
+  d'investissement ; un dépôt supprimé depuis ne masque plus rien et quitte l'historique
+  (`BankHiddenContribution`).
 
 *Mesuré sur le dump (31/10) : 110 dépôts déclarés ; avant, 2 étaient couverts sans un mot (13,69 € face à un
 McDonald's de 14,10 € le lendemain ; 14,70 € sur le portefeuille crypto face à un achat carte Binance de 15 €, sans
@@ -272,7 +277,8 @@ Dormia Laure le 28/04/2025, −750 € LDD le 30/12/2024) ; ce sont les 2 seules
 (`services/banking/history.py`).
 
 - « Historique de mes réponses », en bas d'« À trier » : chaque décision encore en vigueur (paires liées, refusées,
-  annulations ; réponses sur un dépôt ; types choisis sur une opération ; récurrents confirmés ou refusés), la plus
+  annulations ; réponses sur un dépôt ; dépôts sans contrepartie masqués ; types choisis sur une opération ; récurrents
+  confirmés ou refusés), la plus
   récente d'abord, lue là où chaque décision est déjà rangée, pas dans un journal à part. « Annuler » supprime la
   décision, donc tout revient exactement comme avant ; une décision annulée quitte la liste.
 - Un type choisi à la main garde sa date (`type_override_at`, vide pour ceux d'avant le 09/10).
@@ -521,7 +527,7 @@ seuil (R21) n'y est jamais posé. Rien n'est détecté au libellé : c'est l'uti
 | Priorité annoncée | « Pour ce libellé, elle passe avant la règle Contient « amazon » » |
 | Onglet Comptes | « Ajoutez aussi vos livrets et vos comptes de bourse : sinon, les virements vers eux compteront comme des dépenses. » |
 | Réel | « X € à trier (N opérations) » |
-| À trier | « Sans contrepartie bancaire » ; « Historique de mes réponses » ; « Annuler » |
+| À trier | « Sans contrepartie bancaire » ; croix « Masquer : je sais d'où vient cet argent », « Dépôt masqué » / « Retrait masqué » (Annuler) ; « Historique de mes réponses » ; « Masqué : <dépôt sur / retrait de> <compte> » ; « Annuler » |
 | Récurrents | « Hors du total » ; « Ce n'est pas récurrent » ; « alimenté hors de mes banques » (placements) |
 | Récurrent fusionné (R47) | menu « Fusionner avec… », chaque option « <nom> · <période> » (« depuis mai 2026 », « nov. 2022 – mars 2023 ») ; « Fusion de N revenus » (« paiements ») ; une ligne par partie, pastille de sa couleur dans le graphique et devant ses opérations, « <nom> <période> <montant> » ; bouton « Défaire » sauf sur la partie qui reste |
 | Curseur | « Dépenses à vérifier à partir de <montant> » |
@@ -780,6 +786,16 @@ Les décisions et mesures, dans l'ordre. Une règle citée (R…) est celle d'au
 - « Solde du mois » devient « Net du mois » : « solde » désigne partout ailleurs l'argent sur le compte. Un compte
   choisi montre ce solde à la fin du mois, virements internes compris, à côté des totaux qui les laissent dehors.
 
+### 15 décembre 2026
+
+- Un dépôt sans contrepartie se masque, et le masquage entre dans l'historique des réponses (R26, R36). Chez Emilien,
+  9 dépôts listés : 8 sur le CTO sont les achats et ventes de bitcoin et de Polkadot faits chez Trade Republic en 2024,
+  que l'import Bourse sort vers un compte crypto jamais importé ; le 9e, 90,17 € sur le portefeuille crypto
+  (14/04/2025), ne se retrouve dans aucun relevé. Écartés : supprimer ces lignes du CTO (22,54 € de perte à reloger,
+  et aucun bouton ne supprime un retrait), et une origine par dépôt (« depuis mes banques » / « hors de mes banques »),
+  trop lourde pour ces seuls cas. Rien ne change tant que rien n'est masqué : paires, types, questions et totaux
+  identiques.
+
 ### État des points
 
 | Point | État |
@@ -817,3 +833,4 @@ Les décisions et mesures, dans l'ordre. Une règle citée (R…) est celle d'au
 | Listes de mots écrites telles qu'elles agissent ; essai sans dictionnaire mesuré, non retenu (13/11) | fait |
 | Rejet de virement : crédit qui reprend tout le libellé du débit dans les 3 jours, même compte (22/11) | fait |
 | Intérêts d'un livret réglementé marqués, `is_interest` (12/12) | fait |
+| Dépôt sans contrepartie masqué, annulable depuis l'historique (15/12) | fait |

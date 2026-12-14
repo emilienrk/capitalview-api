@@ -29,6 +29,8 @@ from dtos.banking import (
     BankAuthorizeResponse,
     BankConfigCheck,
     BankContributionDecisionCreate,
+    BankHiddenContributionCreate,
+    BankHiddenContributionResult,
     BankConnectionStatus,
     BankConnectionUpdate,
     BankExportImportResponse,
@@ -74,7 +76,11 @@ from services.banking.credentials import (
     upsert_connection,
 )
 from services.banking.export_import import import_enablebanking_export
-from services.banking.contribution_decisions import ContributionNotFoundError, record_contribution_decision
+from services.banking.contribution_decisions import (
+    ContributionNotFoundError,
+    hide_contribution,
+    record_contribution_decision,
+)
 from services.banking.history import HistoryItemNotFoundError, action_history, undo_action
 from services.banking.flows import (
     LabelRequiredError,
@@ -987,6 +993,22 @@ def post_contribution_decision(
         raise HTTPException(status_code=404, detail="Versement ou retrait introuvable.")
     except DecisionError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/hidden-contributions", response_model=BankHiddenContributionResult)
+def post_hidden_contribution(
+    body: BankHiddenContributionCreate,
+    current_user: Annotated[User, Depends(get_current_user)],
+    master_key: Annotated[str, Depends(get_master_key)],
+    session: Session = Depends(get_session),
+):
+    """Keep a declared deposit or withdrawal that no operation faces out of that
+    list: the user knows where the money went. Withdrawn from the history."""
+    try:
+        hidden_id = hide_contribution(session, current_user.uuid, master_key, body.contribution_id)
+    except ContributionNotFoundError:
+        raise HTTPException(status_code=404, detail="Versement ou retrait introuvable.")
+    return BankHiddenContributionResult(id=hidden_id)
 
 
 _NO_OPERATION = "Opération introuvable."
