@@ -264,14 +264,14 @@ def create_asset(
             master_key=master_key,
             source="asset_create_current",
         )
-    # Otherwise keep one valuation point from purchase price so the asset has a current value.
-    elif purchase_price is not None:
-        fallback_date = data.acquisition_date or today_iso
+    # Otherwise keep one valuation point from purchase price so the asset has a current
+    # value; with an acquisition date, the anchor above already is that point.
+    elif purchase_price is not None and not data.acquisition_date:
         _create_valuation_row(
             session=session,
             asset_uuid=asset.uuid,
             estimated_value=purchase_price,
-            valued_at=fallback_date,
+            valued_at=today_iso,
             master_key=master_key,
             source="asset_create_purchase",
         )

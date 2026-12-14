@@ -58,6 +58,19 @@ def test_create_asset(session, master_key):
     assert data["id"]
 
 
+def test_an_asset_bought_on_a_known_day_gets_a_single_purchase_point(session, master_key):
+    client = TestClient(app)
+    created = client.post("/assets", json={
+        "name": "Perfume",
+        "category": "Autre",
+        "purchase_price": 115,
+        "acquisition_date": "2026-10-07",
+    }).json()
+
+    valuations = client.get(f"/assets/{created['id']}/valuations").json()
+    assert [(v["valued_at"], float(v["estimated_value"])) for v in valuations] == [("2026-10-07", 115)]
+
+
 def test_create_asset_auto_fill(session, master_key):
     """Providing only purchase_price should auto-fill estimated_value."""
     client = TestClient(app)
