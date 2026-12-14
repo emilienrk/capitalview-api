@@ -260,9 +260,9 @@ def test_cancel_sale_restores_asset(session, master_key):
         "name": "Undo",
         "category": "Autre",
         "purchase_price": 100,
-        "estimated_value": 150,
         "acquisition_date": "2024-01-01",
     }).json()
+    client.post(f"/assets/{created['id']}/valuations", json={"estimated_value": 150, "valued_at": "2025-01-01"})
     client.post(f"/assets/{created['id']}/sell", json={"sold_price": 400, "sold_at": "2025-06-15"})
 
     with patch("routes.asset.rebuild_account_history_now") as mock_rebuild:
@@ -319,6 +319,23 @@ def test_sale_valuation_cannot_be_edited_or_deleted(session, master_key):
         f"/assets/{created['id']}/valuations/{sale['id']}", json={"estimated_value": 1}
     ).status_code == 400
     assert client.delete(f"/assets/{created['id']}/valuations/{sale['id']}").status_code == 400
+
+
+def test_sale_drops_estimates_dated_after_it(session, master_key):
+    client = TestClient(app)
+    created = client.post("/assets", json={
+        "name": "Backdated",
+        "category": "Autre",
+        "purchase_price": 100,
+        "acquisition_date": "2024-01-01",
+    }).json()
+    client.post(f"/assets/{created['id']}/valuations", json={"estimated_value": 150, "valued_at": "2025-01-01"})
+    client.post(f"/assets/{created['id']}/valuations", json={"estimated_value": 900, "valued_at": "2025-09-01"})
+
+    client.post(f"/assets/{created['id']}/sell", json={"sold_price": 300, "sold_at": "2025-06-15"})
+
+    dates = {v["valued_at"] for v in client.get(f"/assets/{created['id']}/valuations").json()}
+    assert dates == {"2024-01-01", "2025-01-01", "2025-06-15"}
 
 
 # ──────────────────────── Profit/Loss ─────────────────────

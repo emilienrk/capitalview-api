@@ -355,10 +355,21 @@ def sell_asset(
     data: AssetSell,
     master_key: str,
 ) -> AssetResponse:
-    """Mark an asset as sold with price and date."""
+    """Mark an asset as sold with price and date.
+
+    Estimates dated after the sale describe a possession the user no longer
+    had: they go, and the sale's own valuation closes the history.
+    """
     asset = session.get(Asset, asset_uuid)
     if not asset:
         raise ValueError("Asset not found")
+
+    sold_at = _parse_date_str(data.sold_at)
+    if sold_at:
+        for v in session.exec(select(AssetValuation).where(AssetValuation.asset_uuid == asset_uuid)).all():
+            valued_at = _parse_date_str(decrypt_data(v.valued_at_enc, master_key))
+            if valued_at and valued_at > sold_at:
+                session.delete(v)
 
     asset.sold_price_enc = encrypt_data(str(data.sold_price), master_key)
     asset.sold_at_enc = encrypt_data(data.sold_at, master_key)
